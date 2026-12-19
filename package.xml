@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<package format="1" xmlns="https://wiki.freecad.org/Package_Metadata">
+    <name>FreeCADThinFeature</name>
+    <version>1.0.0</version>
+    <date>2026-12-19</date>
+    <description>Flange adds parametric thin walls, ribs and locating lips to a Part Design Body from an open or closed sketch. Set the wall thickness, offset side and extrusion height with a live preview.</description>
+    <icon>Resources/icons/ThinFeature.svg</icon>
+    <maintainer email="grandfatherpikhto@gmail.com">Denis Evstigneev</maintainer>
+    <author>Denis Evstigneev</author>
+    <license file="LICENSE">LGPL-2.1-or-later</license>
+    <url type="repository" branch="main">https://github.com/GrandFatherPikhto/FreeCADThinFeature</url>
+    <url type="readme">https://github.com/GrandFatherPikhto/FreeCADThinFeature/blob/main/README.md</url>
+    <url type="documentation">https://github.com/GrandFatherPikhto/FreeCADThinFeature/blob/main/README_ru.md</url>
+    <url type="bugtracker">https://github.com/GrandFatherPikhto/FreeCADThinFeature/issues</url>
+    <tag>Part Design</tag>
+    <tag>Thin Feature</tag>
+    <tag>Flange</tag>
+    <tag>Sketcher</tag>
+    <freecadmin>26.3.0</freecadmin>
+    <content>
+        <other>
+            <name>Flange</name>
+            <subdirectory>./</subdirectory>
+        </other>
+    </content>
+</package>

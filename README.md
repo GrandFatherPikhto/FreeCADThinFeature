@@ -4,6 +4,8 @@
 
 **Flange** adds a parametric thin wall to a FreeCAD Part Design Body from a single sketch. Draw a closed profile for a locating lip around a lid, or an open path for a rib with flat ends. Edit the sketch later and the wall follows it while keeping its thickness.
 
+The workflow is inspired by the [Thin Feature option in SOLIDWORKS Extrude](https://help.solidworks.com/2026/english/SolidWorks/sldworks/r_extrude_propertymanager.htm?format=P). Sketch a single path, then set the wall thickness and extrusion height separately. You can place the wall on one side of the path or center it on the path.
+
 The command appears in Part Design as **Flange** in English and **Буртик** in Russian. Other interface languages use English. Existing feature labels are preserved.
 
 ## Install on Windows
@@ -95,3 +97,7 @@ Run tests from the repository root in PowerShell.
 ```
 
 The first command runs the core suite. The second also starts two FreeCAD processes to test the UI, preview, undo, redo, editing and FCStd restore. The third checks the installed module without adding the repository to the module search path. Pass `-Bin` for a different FreeCAD bin folder. Test documents and logs go to `.check`.
+
+## License
+
+FreeCADThinFeature is licensed under the [GNU Lesser General Public License](LICENSE), version 2.1 or later (`LGPL-2.1-or-later`).
