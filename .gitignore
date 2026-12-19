@@ -1,0 +1,7 @@
+/techdocs/
+/.check/
+__pycache__/
+*.pyc
+
+AGENTS.md
+SPEC.md

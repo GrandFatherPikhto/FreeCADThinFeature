@@ -1,0 +1,140 @@
+import os, sys, traceback
+from pathlib import Path
+from PySide import QtCore, QtWidgets
+import FreeCAD as App, FreeCADGui as Gui
+import Part, Sketcher
+
+root = Path(os.environ['THIN_TEST'])
+stage = os.environ['THIN_STAGE']
+log = root / '.check' / (stage+'.txt')
+path = str(root / '.check' / 'wall.FCStd')
+sys.path.insert(0, str(root))
+
+
+def check(out):
+    print(App.Version(), Gui.listCommands().count('ThinFeature_Create'), file=out, flush=True)
+    assert Gui.listCommands().count("ThinFeature_Create")==1
+    from thinfeature import command, task_panel
+    command.register()
+    Gui.activateWorkbench('PartDesignWorkbench')
+    Gui.updateGui()
+    bar = Gui.getMainWindow().findChild(QtWidgets.QToolBar,'ThinFeatureToolbar')
+    assert bar is not None and not bar.isHidden()
+    Gui.activateWorkbench('PartWorkbench')
+    Gui.updateGui()
+    assert bar.isHidden()
+    Gui.activateWorkbench('PartDesignWorkbench')
+    Gui.updateGui()
+    bars = Gui.getMainWindow().findChildren(QtWidgets.QToolBar,'ThinFeatureToolbar')
+    print('bars',len(bars),file=out,flush=True)
+    assert not bars[0].isHidden()
+    assert len(bars)==1 and len(bars[0].actions())==1
+    if stage == 'restore':
+        doc = App.openDocument(path)
+    else:
+        doc = App.newDocument()
+    try:
+        if stage == 'restore':
+            o = doc.ThinFeature
+            doc.Sketch.addConstraint(Sketcher.Constraint('Distance',0,50.0))
+            o.Height = 6
+            doc.recompute()
+            print(o.Proxy, o.Shape.Volume,file=out)
+            assert o.isValid() and abs(o.Shape.Volume-600)<1e-5
+            return
+        body = doc.addObject('PartDesign::Body','Body')
+        Gui.activeDocument().activeView().setActiveObject('pdbody', None)
+        s = body.newObject('Sketcher::SketchObject','Sketch')
+        panels = []
+        class Capture(task_panel.Panel):
+            def __init__(self,*args):
+                super().__init__(*args)
+                panels.append(self)
+        task_panel.Panel = Capture
+        s.addGeometry(Part.Circle(App.Vector(), App.Vector(0,0,1), 10))
+        doc.recompute()
+        assert not Gui.activeDocument().activeView().getActiveObject('pdbody')
+        for items in [('Edge1',), ('', 'Edge1'), ('Edge1', '')]:
+            Gui.Selection.clearSelection()
+            for name in items:
+                if name:
+                    Gui.Selection.addSelection(s, name)
+                else:
+                    Gui.Selection.addSelection(s)
+            print(items, [x.SubElementNames for x in Gui.Selection.getSelectionEx()], file=out)
+            count = len(panels)
+            bars[0].actions()[0].trigger()
+            Gui.updateGui()
+            assert len(panels) == count + 1
+            assert panels[-1].sketch == s and panels[-1].params[1] == 'Inside'
+            panels[-1].reject()
+            assert Gui.Selection.getSelection() == [s]
+            Gui.updateGui()
+        Gui.Selection.clearSelection()
+        Gui.activeDocument().activeView().setActiveObject('pdbody', body)
+        s.deleteAllGeometry()
+        s.addGeometry(Part.LineSegment(App.Vector(), App.Vector(40,0,0)))
+        doc.recompute()
+        Gui.Selection.clearSelection()
+        Gui.Selection.addSelection(s)
+
+        bars[0].actions()[0].trigger()
+        Gui.updateGui()
+        panel = panels[-1]
+        print(panel.message.text(),panel.params,file=out,flush=True)
+        assert panel.params
+        panel.thickness.setText('0 mm')
+        buttons = Gui.getMainWindow().findChildren(QtWidgets.QDialogButtonBox)
+        print([(b.objectName(),b.isVisible(),b.button(QtWidgets.QDialogButtonBox.Ok).isEnabled()) for b in buttons if b.button(QtWidgets.QDialogButtonBox.Ok)],file=out)
+        assert any(b.button(QtWidgets.QDialogButtonBox.Ok) and not b.button(QtWidgets.QDialogButtonBox.Ok).isEnabled() for b in buttons)
+        assert panel.params is None and panel.node is None
+        panel.thickness.setText('0.2 cm')
+        assert panel.accept(),panel.message.text()
+        Gui.updateGui()
+        print('selection', Gui.Selection.getSelectionEx(), file=out)
+        assert not Gui.Selection.getSelectionEx()
+        print('created',body.Tip,doc.UndoCount,file=out,flush=True)
+        assert abs(body.Tip.Shape.Volume-400)<1e-5
+        doc.undo()
+        doc.recompute()
+        assert not doc.getObject('ThinFeature')
+        doc.redo()
+        doc.recompute()
+        o = doc.ThinFeature
+        assert o.ViewObject.Proxy.doubleClicked(o.ViewObject)
+        Gui.updateGui()
+        edit = panels[-1]
+        assert edit is not panel
+        assert edit.params, edit.message.text()
+        edit.thickness.setText('3 mm')
+        assert edit.params,edit.message.text()
+        edit.reject()
+        assert o.Thickness.Value==2 and edit.node is None and body.Tip==o
+        assert doc.UndoCount == 1
+        doc.saveAs(path)
+    finally:
+        if Gui.Control.activeDialog():
+            Gui.Control.closeDialog()
+        App.closeDocument(doc.Name)
+
+
+def run_tests():
+    with log.open('w',encoding='utf8') as out:
+        try:
+            check(out)
+            print('OK',file=out)
+        except Exception:
+            traceback.print_exc(file=out)
+    if not App.listDocuments():
+        Gui.getMainWindow().close()
+
+
+QtCore.QTimer.singleShot(1000, run_tests)
+
+
+
+
+
+
+
+

@@ -1,0 +1,95 @@
+from pathlib import Path
+
+import FreeCADGui as Gui
+import FreeCAD as App
+from PySide import QtCore, QtWidgets, QtGui
+from .feature import read
+
+NAME = "ThinFeature_Create"
+ICON = str(Path(__file__).resolve().parents[1] / "Resources/icons/ThinFeature.svg")
+_registered = False
+
+
+def show(body, sketch, obj=None):
+    from .task_panel import Panel
+    if Gui.Control.activeDialog() or Gui.activeDocument().getInEdit():
+        raise ValueError("Сначала завершите редактирование.")
+    panel = Panel(body, sketch, obj)
+    Gui.Control.showDialog(panel)
+    panel.update()
+
+
+class Command:
+    def GetResources(self):
+        return {"Pixmap": ICON, "MenuText": "Буртик",
+                "ToolTip": "Выберите эскиз или его ребро. Буртик строится по всему эскизу."}
+
+    def IsActive(self):
+        return App.ActiveDocument is not None
+
+    def Activated(self):
+        selection = Gui.Selection.getSelectionEx()
+        body = Gui.activeDocument().activeView().getActiveObject("pdbody")
+        sketch = selection[0].Object if selection else None
+        if (not sketch or not sketch.isDerivedFrom("Sketcher::SketchObject")
+                or any(item.Object != sketch or any(
+                    name and not name.startswith("Edge") for name in item.SubElementNames
+                ) for item in selection)):
+            App.Console.PrintError("Выберите один эскиз или его ребро.\n")
+            return
+        owner = sketch.getParentGeoFeatureGroup()
+        if not owner or not owner.isDerivedFrom("PartDesign::Body"):
+            App.Console.PrintError("Выбранный эскиз должен находиться внутри Body.\n")
+            return
+        if body and body != owner:
+            App.Console.PrintError(f"Активно другое тело. Дважды щёлкните по «{owner.Label}» в дереве.\n")
+            return
+        try:
+            read(sketch)
+            show(owner, sketch)
+        except ValueError as exc:
+            App.Console.PrintError(str(exc)+"\n")
+
+
+class ViewProvider:
+    def getIcon(self):
+        return ICON
+
+    def doubleClicked(self, view):
+        obj = view.Object
+        try:
+            show(obj.getParentGeoFeatureGroup(), obj.Profile, obj)
+        except ValueError as exc:
+            App.Console.PrintError(str(exc)+"\n")
+        return True
+
+
+def toolbar(workbench=None):
+    win = Gui.getMainWindow()
+    bar = win.findChild(QtWidgets.QToolBar, "ThinFeatureToolbar")
+    # В 26.3 при старте обёртка для name() может быть ещё не готова.
+    if workbench is None:
+        workbench = type(Gui.activeWorkbench()).__name__
+    active = workbench == "PartDesignWorkbench"
+    if active and bar is None:
+        bar = QtWidgets.QToolBar("Буртик", win)
+        bar.setObjectName("ThinFeatureToolbar")
+        action = bar.addAction(QtGui.QIcon(ICON), "Буртик")
+        action.triggered.connect(lambda checked=False: Gui.runCommand(NAME))
+        win.addToolBar(bar)
+    if bar is not None:
+        bar.setVisible(bool(active))
+
+
+def register():
+    global _registered
+    if _registered:
+        return
+    Gui.addCommand(NAME, Command())
+    Gui.getMainWindow().workbenchActivated.connect(toolbar)
+    QtCore.QTimer.singleShot(0, toolbar)
+    _registered = True
+
+
+
+
