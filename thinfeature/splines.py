@@ -537,11 +537,10 @@ def _check_regularity(sd, d):
                 if 0.0 < t < 1.0:
                     params.add(t)
     h = 1e-4
-    for t in sorted(params):
+    def offset_factor(t):
+        # Отношение скоростей смещения и исходной кривой равно 1 - d*k.
         t1 = max(0.0, t - h)
         t2 = min(1.0, t + h)
-        if t2 - t1 <= 1e-12:
-            continue
         tangent = sd.tangent(t)
         speed = sd.speed(t)
         if speed <= EPS:
@@ -549,10 +548,26 @@ def _check_regularity(sd, d):
                                 "Degenerate spline."))
         q1 = sd.point(t1) + Z.cross(sd.tangent(t1)) * d
         q2 = sd.point(t2) + Z.cross(sd.tangent(t2)) * d
-        factor = (q2 - q1).dot(tangent) / ((t2 - t1) * speed)
-        if factor <= 1e-6:
-            raise ValueError(tr("Смещение сплайна образует излом или исчезает. Уменьшите толщину.",
-                                "The spline offset forms a cusp or collapses. Reduce the thickness."))
+        return (q2 - q1).dot(tangent) / ((t2 - t1) * speed)
+
+    factor, t = min((offset_factor(t), t) for t in params)
+    if factor > 1e-6:
+        return
+    # Уточняем место изгиба для диагностики только после отказа.
+    step = 1 / 64
+    for _ in range(10):
+        step *= 0.5
+        for u in (t - step, t + step):
+            if 0 <= u <= 1:
+                factor, t = min((factor, t), (offset_factor(u), u))
+    radius = abs(d) / (1 - factor)
+    point_on_curve = sd.point(t)
+    raise ValueError(tr(
+        "Слишком тесный изгиб сплайна около X={:.2f}, Y={:.2f} мм в эскизе. "
+        "Радиус ≈ {:.3f} мм, смещение {:.3f} мм. Уменьшите толщину или увеличьте радиус.",
+        "Tight spline bend near X={:.2f}, Y={:.2f} mm in the sketch. "
+        "Radius ≈ {:.3f} mm, offset {:.3f} mm. Reduce the thickness or increase the radius."
+    ).format(point_on_curve.x, point_on_curve.y, radius, abs(d)))
 
 
 def _target_factory(sd, d, margin):

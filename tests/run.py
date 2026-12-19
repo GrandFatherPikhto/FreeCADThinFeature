@@ -496,6 +496,20 @@ class SplineGeometry(unittest.TestCase):
             self.check_normals(solid, tangent_specs, boundary_offsets(side, THICKNESS),
                                tangent_samples)
 
+    def test_tight_open_bend(self):
+        curve = bspline([(-22.78742409, 21.38130951), (34.03638458, 10.46319294),
+                         (22.37385559, -37.17948151), (-40.15715408, -21.38130379),
+                         (1.61290169, -47.8494606), (-48.7395, -41.8518)],
+                        knots=[0, 1, 2, 3], mults=[4, 1, 1, 4])
+        p = profile([(7, curve)])
+        for mode, distance in [('Right', '2.000'), ('Symmetric', '1.000')]:
+            with self.assertRaises(ValueError) as error:
+                build(p, mode, 2, 5, False)
+            self.assertIn('0.922', str(error.exception))
+            self.assertIn(distance, str(error.exception))
+        for mode, width in [('Left', 2), ('Right', 0.8), ('Symmetric', 1.5)]:
+            self.assertTrue(build(p, mode, width, 5, False).isValid())
+
     def test_s06_errors_and_recovery(self):
         bowtie = Part.BSplineCurve()
         bowtie_points = [V(0, 0), V(20, 10), V(0, 10), V(20, 0),

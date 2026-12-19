@@ -62,6 +62,20 @@ The first flange in an empty Body creates a solid. Later features must add volum
 - Spline offsets are approximate. Tight bends, complex concave joints and offsets that collapse or cross may require a smaller thickness or a simpler profile.
 - Gaps, branches, multiple independent profiles and self-intersections are rejected. Variable thickness, grooves and two-sided extrusion are outside the current scope.
 
+### Why a spline may work on only one side
+
+On the inside of a bend, the offset must stay below the local radius of curvature. At that radius the offset curve can form a cusp. Beyond it the curve can loop back on itself. **Left** and **Right** follow the orange arrow, so either side can be the inside of a bend.
+
+In the `Test02` example, the radius near sketch coordinates X = −19.23 mm, Y = −30.28 mm is about 0.922 mm. With the arrow pointing in the tested direction, the bend turns right.
+
+| Mode | What happens at 2 mm total thickness | Tested working thickness |
+| --- | --- | --- |
+| Left | The wall extends away from the center of this bend | 2 mm |
+| Right | The 2 mm inward offset exceeds the radius | 0.8 mm |
+| Symmetric | Half the thickness extends inward, and 1 mm still exceeds the radius | 1.5 mm |
+
+If the preview disappears, check the task panel for the bend location, estimated radius and offset. Reduce the thickness or make the bend gentler. The command keeps the thickness you enter. The values above apply to this example only. Other bends or nearby sections can also limit the thickness.
+
 ## Diagnostics and tests
 
 If the button is missing, check Report view. With a sketch selected, run the following in the FreeCAD Python console. The count should be 1.
