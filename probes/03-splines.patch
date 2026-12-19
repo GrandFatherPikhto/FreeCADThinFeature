@@ -1,0 +1,93 @@
+--- a/tests/run.py
++++ b/tests/run.py
+@@ -403,6 +403,27 @@
+                         point_value = V(radius * math.cos(angle), radius * math.sin(angle), z_cap)
+                         self.assertLessEqual(_distance_to_solid_edges(solid, point_value),
+                                              EXACT_TOL)
++
++    def test_multiple_turns_are_not_a_circle(self):
++        curve = Part.BSplineCurve()
++        curve.interpolate([V(10 * math.cos(3 * math.pi * i / 16),
++                             10 * math.sin(3 * math.pi * i / 16))
++                           for i in range(32)], True)
++        with self.assertRaisesRegex(ValueError, "Самопересечение"):
++            profile([(0, curve)])
++
++    def test_interpolated_points_do_not_prove_circularity(self):
++        self.assertIsNone(profile([(0, periodic_ellipse(10, 10, 32))]).circle)
++
++
++    def test_rational_double_turn(self):
++        circle = rational_circle()
++        poles = circle.getPoles()
++        weights = circle.getWeights()
++        twice = bspline(poles[:-1] + poles, 2, list(range(9)),
++                        [3] + [2] * 7 + [3], weights[:-1] + weights)
++        with self.assertRaisesRegex(ValueError, "Самопересечение"):
++            profile([(0, twice)])
+ 
+     def test_s04_periodic_spline(self):
+         curve = periodic_ellipse()
+--- a/thinfeature/splines.py
++++ b/thinfeature/splines.py
+@@ -1,5 +1,5 @@
+ """B-сплайны: ориентация, адаптивное смещение и плоские проверки."""
+-from math import sqrt
++from math import atan2, comb, pi, sqrt
+ 
+ from FreeCAD import Vector as V
+ import Part
+@@ -141,7 +141,43 @@
+         r = sqrt((p.x - cx) ** 2 + (p.y - cy) ** 2)
+         if abs(r - radius) > tol:
+             return None
+-    return Part.Circle(V(cx, cy, 0), Z, radius)
++    # Обычный полиномиальный сплайн не может точно описать окружность.
++    if not _flag(curve, "isRational"):
++        return None
++    center_point = V(cx, cy, 0)
++    direction = 0
++    sweep = 0.0
++    for arc in curve.toBezier():
++        poles = [p - center_point for p in arc.getPoles()]
++        weights = arc.getWeights()
++        if min(weights) <= 0 or any(abs(p.z) > EPS for p in poles):
++            return None
++        # Упорядоченные радиус-векторы в пределах полукруга исключают
++        # обратный ход внутри участка с положительными весами.
++        for i, a in enumerate(poles):
++            for b in poles[i + 1:]:
++                cross = a.cross(b).z
++                if not cross or cross * direction < 0:
++                    return None
++                direction = 1 if cross > 0 else -1
++        sweep += atan2(abs(poles[0].cross(poles[-1]).z), poles[0].dot(poles[-1]))
++        # Коэффициенты Бернштейна для |P|² - R² W², где кривая равна P/W.
++        # Ограничиваем каждый коэффициент относительно соответствующего
++        # коэффициента W², чтобы контролировать весь участок между узлами.
++        n = len(poles) - 1
++        factors = [comb(n, i) * w for i, w in enumerate(weights)]
++        for k in range(2 * n + 1):
++            residual = scale = 0.0
++            for i in range(max(0, k - n), min(n, k) + 1):
++                j = k - i
++                weight = factors[i] * factors[j]
++                residual += weight * (poles[i].dot(poles[j]) - radius * radius)
++                scale += weight
++            if abs(residual) > scale * radius * tol:
++                return None
++    if abs(sweep - 2 * pi) > EPS / radius:
++        return None
++    return Part.Circle(center_point, Z, radius)
+ 
+ 
+ class SplineData:
+@@ -336,7 +372,7 @@
+     return samples
+ 
+ 
+-def _fit_open_curve(target_p, d0, d1, tol, initial=9, max_points=180,
++def _fit_open_curve(target_p, d0, d1, tol, initial=9, max_points=360,
+                     required=(), tangents=()):
+     samples = _initial_samples(required, initial)
+     tangent_checks = [(float(x), t) for x, t in tangents if 1e-5 < float(x) < 1.0 - 1e-5]

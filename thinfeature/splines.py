@@ -1,8 +1,10 @@
 """B-сплайны: ориентация, адаптивное смещение и плоские проверки."""
-from math import sqrt
+from math import atan2, comb, pi, sqrt
 
 from FreeCAD import Vector as V
 import Part
+
+from .i18n import tr
 
 Z = V(0, 0, 1)
 EPS = 1e-7
@@ -40,11 +42,13 @@ def curve_params(curve):
     if first is None or last is None:
         knots = _prop(curve, "getKnots", None)
         if not knots:
-            raise ValueError("Не удалось определить параметры B-сплайна.")
+            raise ValueError(tr("Не удалось определить параметры B-сплайна.",
+                                "Could not determine the B-spline parameters."))
         first, last = knots[0], knots[-1]
     first, last = float(first), float(last)
     if not (first < last) or last - first <= EPS:
-        raise ValueError("Вырожденное ребро.")
+        raise ValueError(tr("Вырожденное ребро.",
+                            "Degenerate edge."))
     return first, last
 
 
@@ -68,11 +72,13 @@ def derivative1(curve, u, first, last):
         return (p0 * 3.0 - p1 * 4.0 + p2) * (0.5 / h)
     h = min(h, span * 0.25)
     if h <= 0:
-        raise ValueError("Сплайн вырожден.")
+        raise ValueError(tr("Сплайн вырожден.",
+                            "Degenerate spline."))
     lo = max(first, u - h)
     hi = min(last, u + h)
     if hi <= lo:
-        raise ValueError("Сплайн вырожден.")
+        raise ValueError(tr("Сплайн вырожден.",
+                            "Degenerate spline."))
     return (point(curve, hi) - point(curve, lo)) * (1.0 / (hi - lo))
 
 
@@ -141,7 +147,43 @@ def circle_from_spline(curve):
         r = sqrt((p.x - cx) ** 2 + (p.y - cy) ** 2)
         if abs(r - radius) > tol:
             return None
-    return Part.Circle(V(cx, cy, 0), Z, radius)
+    # Обычный полиномиальный сплайн не может точно описать окружность.
+    if not _flag(curve, "isRational"):
+        return None
+    center_point = V(cx, cy, 0)
+    direction = 0
+    sweep = 0.0
+    for arc in curve.toBezier():
+        poles = [p - center_point for p in arc.getPoles()]
+        weights = arc.getWeights()
+        if min(weights) <= 0 or any(abs(p.z) > EPS for p in poles):
+            return None
+        # Упорядоченные радиус-векторы в пределах полукруга исключают
+        # обратный ход внутри участка с положительными весами.
+        for i, a in enumerate(poles):
+            for b in poles[i + 1:]:
+                cross = a.cross(b).z
+                if not cross or cross * direction < 0:
+                    return None
+                direction = 1 if cross > 0 else -1
+        sweep += atan2(abs(poles[0].cross(poles[-1]).z), poles[0].dot(poles[-1]))
+        # Коэффициенты Бернштейна для |P|² - R² W², где кривая равна P/W.
+        # Ограничиваем каждый коэффициент относительно соответствующего
+        # коэффициента W², чтобы контролировать весь участок между узлами.
+        n = len(poles) - 1
+        factors = [comb(n, i) * w for i, w in enumerate(weights)]
+        for k in range(2 * n + 1):
+            residual = scale = 0.0
+            for i in range(max(0, k - n), min(n, k) + 1):
+                j = k - i
+                weight = factors[i] * factors[j]
+                residual += weight * (poles[i].dot(poles[j]) - radius * radius)
+                scale += weight
+            if abs(residual) > scale * radius * tol:
+                return None
+    if abs(sweep - 2 * pi) > EPS / radius:
+        return None
+    return Part.Circle(center_point, Z, radius)
 
 
 class SplineData:
@@ -160,7 +202,8 @@ class SplineData:
         self.reverse = bool(reverse) or (self.u1 < self.u0)
         self.span = abs(self.u1 - self.u0)
         if self.span <= EPS:
-            raise ValueError("Вырожденное ребро.")
+            raise ValueError(tr("Вырожденное ребро.",
+                                "Degenerate edge."))
         self.full = full
         self.periodic = bool(full and is_periodic(curve))
         self.closed = bool(full and is_closed_curve(curve))
@@ -182,7 +225,8 @@ class SplineData:
         d = self.derivative(t)
         n = d.Length
         if n <= EPS:
-            raise ValueError("Сплайн вырожден.")
+            raise ValueError(tr("Сплайн вырожден.",
+                                "Degenerate spline."))
         return d * (1.0 / n)
 
 
@@ -203,7 +247,8 @@ def build_bspline(poles, mults, knots, degree, periodic=False, weights=None):
             return curve
         except Exception as exc:
             errors.append(exc)
-    raise ValueError("Не удалось построить B-сплайн. {}".format(errors[-1] if errors else ""))
+    raise ValueError(tr("Не удалось построить B-сплайн. {}",
+                        "Could not create the B-spline. {}").format(errors[-1] if errors else ""))
 
 
 def _find_span(knots, n_poles, degree, u):
@@ -251,11 +296,13 @@ def _basis_row(knots, n_poles, degree, u):
 def _solve(matrix, rhs):
     size = len(matrix)
     if size == 0:
-        raise ValueError("Недостаточно данных для построения смещения сплайна.")
+        raise ValueError(tr("Недостаточно данных для построения смещения сплайна.",
+                            "Insufficient data to construct the spline offset."))
     for col in range(size):
         pivot = max(range(col, size), key=lambda r: abs(matrix[r][col]))
         if abs(matrix[pivot][col]) < 1e-14:
-            raise ValueError("Не удалось построить гладкое смещение сплайна.")
+            raise ValueError(tr("Не удалось построить гладкое смещение сплайна.",
+                                "Could not create a smooth spline offset."))
         if pivot != col:
             matrix[col], matrix[pivot] = matrix[pivot], matrix[col]
             rhs[col], rhs[pivot] = rhs[pivot], rhs[col]
@@ -276,14 +323,16 @@ def _solve(matrix, rhs):
                 value = value - result[col] * matrix[row][col]
         denom = matrix[row][row]
         if abs(denom) < 1e-14:
-            raise ValueError("Не удалось построить гладкое смещение сплайна.")
+            raise ValueError(tr("Не удалось построить гладкое смещение сплайна.",
+                                "Could not create a smooth spline offset."))
         result[row] = value * (1.0 / denom)
     return result
 
 
 def _interpolate_open(samples, targets, d0, d1):
     if len(samples) < 3:
-        raise ValueError("Недостаточно точек для смещения сплайна.")
+        raise ValueError(tr("Недостаточно точек для смещения сплайна.",
+                            "Too few points to offset the spline."))
     m = len(samples) - 1
     n_poles = m + 3
     unique_knots = [0.0] + list(samples[1:-1]) + [1.0]
@@ -298,7 +347,8 @@ def _interpolate_open(samples, targets, d0, d1):
     poles[n_poles - 2] = targets[-1] - d1 * ((1.0 - samples[-2]) / 3.0)
     free = list(range(2, n_poles - 2))
     if not free:
-        raise ValueError("Недостаточно данных для смещения сплайна.")
+        raise ValueError(tr("Недостаточно данных для смещения сплайна.",
+                            "Insufficient data to offset the spline."))
     fixed = (0, 1, n_poles - 2, n_poles - 1)
     matrix, rhs = [], []
     for k in range(1, m):
@@ -336,7 +386,7 @@ def _initial_samples(required, initial):
     return samples
 
 
-def _fit_open_curve(target_p, d0, d1, tol, initial=9, max_points=180,
+def _fit_open_curve(target_p, d0, d1, tol, initial=9, max_points=360,
                     required=(), tangents=()):
     samples = _initial_samples(required, initial)
     tangent_checks = [(float(x), t) for x, t in tangents if 1e-5 < float(x) < 1.0 - 1e-5]
@@ -381,9 +431,11 @@ def _fit_open_curve(target_p, d0, d1, tol, initial=9, max_points=180,
         if not unique:
             return curve
         if len(samples) + len(unique) > max_points:
-            raise ValueError("Не удалось аппроксимировать смещение сплайна с точностью 0,001 мм.")
+            raise ValueError(tr("Не удалось аппроксимировать смещение сплайна с точностью 0,001 мм.",
+                                "Could not approximate the spline offset within 0.001 mm."))
         samples = sorted(samples + unique)
-    raise ValueError("Не удалось аппроксимировать смещение сплайна с точностью 0,001 мм.")
+    raise ValueError(tr("Не удалось аппроксимировать смещение сплайна с точностью 0,001 мм.",
+                        "Could not approximate the spline offset within 0.001 mm."))
 
 
 def _point_segment_distance(point_value, a, b):
@@ -456,16 +508,20 @@ def _fit_periodic_offset(sd, d):
             try:
                 curve.interpolate(pts, True)
             except Exception as exc:
-                raise ValueError("Не удалось построить периодическое смещение: {}".format(exc))
+                raise ValueError(tr("Не удалось построить периодическое смещение: {}",
+                                    "Could not create the periodic offset. {}").format(exc))
         except Exception as exc:
-            raise ValueError("Не удалось построить периодическое смещение: {}".format(exc))
+            raise ValueError(tr("Не удалось построить периодическое смещение: {}",
+                                "Could not create the periodic offset. {}").format(exc))
         if not is_closed_curve(curve):
-            raise ValueError("Периодическое смещение не замкнуто.")
+            raise ValueError(tr("Периодическое смещение не замкнуто.",
+                                "The periodic offset is open."))
         error = _periodic_error(curve, target, max(96, count * 3), FIT_TOL)
         if error <= FIT_TOL:
             return curve
         count *= 2
-    raise ValueError("Не удалось аппроксимировать смещение периодического сплайна.")
+    raise ValueError(tr("Не удалось аппроксимировать смещение периодического сплайна.",
+                        "Could not approximate the periodic spline offset."))
 
 
 def _check_regularity(sd, d):
@@ -489,12 +545,14 @@ def _check_regularity(sd, d):
         tangent = sd.tangent(t)
         speed = sd.speed(t)
         if speed <= EPS:
-            raise ValueError("Сплайн вырожден.")
+            raise ValueError(tr("Сплайн вырожден.",
+                                "Degenerate spline."))
         q1 = sd.point(t1) + Z.cross(sd.tangent(t1)) * d
         q2 = sd.point(t2) + Z.cross(sd.tangent(t2)) * d
         factor = (q2 - q1).dot(tangent) / ((t2 - t1) * speed)
         if factor <= 1e-6:
-            raise ValueError("Смещение сплайна образует излом или исчезает. Уменьшите толщину.")
+            raise ValueError(tr("Смещение сплайна образует излом или исчезает. Уменьшите толщину.",
+                                "The spline offset forms a cusp or collapses. Reduce the thickness."))
 
 
 def _target_factory(sd, d, margin):
@@ -503,7 +561,8 @@ def _target_factory(sd, d, margin):
     speed0 = sd.speed(0.0)
     speed1 = sd.speed(1.0)
     if speed0 <= EPS or speed1 <= EPS:
-        raise ValueError("Сплайн вырожден.")
+        raise ValueError(tr("Сплайн вырожден.",
+                            "Degenerate spline."))
     p0 = sd.point(0.0)
     p1 = sd.point(1.0)
     e0 = margin / speed0 if margin > 0 else 0.0
@@ -512,7 +571,8 @@ def _target_factory(sd, d, margin):
     tmax = 1.0 + e1
     tspan = tmax - tmin
     if tspan <= EPS:
-        raise ValueError("Сплайн вырожден.")
+        raise ValueError(tr("Сплайн вырожден.",
+                            "Degenerate spline."))
 
     def source_at(t):
         if t < 0.0:
@@ -569,7 +629,8 @@ def make_offset(sd, d, margin_scale=1.0):
 
 def closest_parameter(curve, target_point, lo, hi):
     if hi <= lo:
-        raise ValueError("Контур исчезает. Уменьшите толщину.")
+        raise ValueError(tr("Контур исчезает. Уменьшите толщину.",
+                            "The profile collapses. Reduce the thickness."))
     count = 64
     best_t, best_d = lo, None
     for i in range(count + 1):
@@ -620,7 +681,8 @@ def subcurve_shape(curve, p0, p1):
         pass
     span = p1 - p0
     if span <= EPS:
-        raise ValueError("Контур исчезает. Уменьшите толщину.")
+        raise ValueError(tr("Контур исчезает. Уменьшите толщину.",
+                            "The profile collapses. Reduce the thickness."))
 
     def target(x):
         return point(curve, p0 + span * x)
@@ -827,37 +889,43 @@ class SplineSegment:
         d = derivative1(self.geom, u, first, last)
         length = d.Length
         if length <= EPS:
-            raise ValueError("Сплайн вырожден.")
+            raise ValueError(tr("Сплайн вырожден.",
+                                "Degenerate spline."))
         return d * (1.0 / length)
 
     def shifted(self, d, margin_scale=1.0):
         if self.source is None:
-            raise ValueError("Внутренняя ошибка смещения сплайна.")
+            raise ValueError(tr("Внутренняя ошибка смещения сплайна.",
+                                "Internal error offsetting the spline."))
         curve, p0, p1, periodic_curve = make_offset(self.data, float(d), margin_scale)
         return SplineSegment.from_offset(curve, p0, p1, periodic_curve=periodic_curve,
                                          closed_source=self.data.closed)
 
     def trim_start(self, target_point):
         if self.source is not None:
-            raise ValueError("Внутренняя ошибка обрезки сплайна.")
+            raise ValueError(tr("Внутренняя ошибка обрезки сплайна.",
+                                "Internal error trimming the spline."))
         first, _ = curve_params(self.geom)
         p, dist = closest_parameter(self.geom, target_point, first, self.p1)
         if dist > TRIM_TOL:
             raise NeedExtension()
         if p >= self.p1 - EPS:
-            raise ValueError("Контур исчезает. Уменьшите толщину.")
+            raise ValueError(tr("Контур исчезает. Уменьшите толщину.",
+                                "The profile collapses. Reduce the thickness."))
         self.p0 = p
         self.a = point(self.geom, p)
 
     def trim_end(self, target_point):
         if self.source is not None:
-            raise ValueError("Внутренняя ошибка обрезки сплайна.")
+            raise ValueError(tr("Внутренняя ошибка обрезки сплайна.",
+                                "Internal error trimming the spline."))
         _, last = curve_params(self.geom)
         p, dist = closest_parameter(self.geom, target_point, self.p0, last)
         if dist > TRIM_TOL:
             raise NeedExtension()
         if p <= self.p0 + EPS:
-            raise ValueError("Контур исчезает. Уменьшите толщину.")
+            raise ValueError(tr("Контур исчезает. Уменьшите толщину.",
+                                "The profile collapses. Reduce the thickness."))
         self.p1 = p
         self.b = point(self.geom, p)
 

@@ -5,6 +5,8 @@ from math import atan2, cos, sin, pi, isfinite
 from FreeCAD import Vector as V
 import Part
 
+from .i18n import tr
+
 from . import splines as sp
 
 Z = V(0, 0, 1)
@@ -23,7 +25,8 @@ class Segment:
 
     def shifted(self, d, margin_scale=1.0):
         if self.sign and (self.a-self.center).Length - self.sign*d <= EPS:
-            raise ValueError("Внутренний радиус исчезает. Уменьшите толщину.")
+            raise ValueError(tr("Внутренний радиус исчезает. Уменьшите толщину.",
+                                "The inner radius collapses. Reduce the thickness."))
         return Segment(*(p+Z.cross(self.tangent(p))*d for p in (self.a, self.b)),
                        self.center, self.sign)
 
@@ -72,7 +75,8 @@ def _closed_spline_profile(curve):
     a = sp.point(curve, first)
     b = sp.point(curve, last)
     if (a-b).Length > EPS:
-        raise ValueError("Незамкнутый сплайн не может быть отдельным контуром.")
+        raise ValueError(tr("Незамкнутый сплайн не может быть отдельным контуром.",
+                            "The spline does not form a closed profile."))
     circle = sp.circle_from_spline(curve)
     if circle is not None:
         return Profile([], True, "", circle)
@@ -85,7 +89,8 @@ def _closed_spline_profile(curve):
     if smooth_seam:
         segment = sp.SplineSegment.from_source(curve, False, a=a, b=b, closed=True)
         if segment.edge_length() <= EPS:
-            raise ValueError("Вырожденное ребро.")
+            raise ValueError(tr("Вырожденное ребро.",
+                                "Degenerate edge."))
         parts = [segment]
     else:
         mid_u = 0.5*(first+last)
@@ -95,7 +100,8 @@ def _closed_spline_profile(curve):
         second_part = sp.SplineSegment.from_source(curve, False, a=middle, b=b,
                                                     u0=mid_u, u1=last, closed=False)
         if first_part.edge_length() <= EPS or second_part.edge_length() <= EPS:
-            raise ValueError("Вырожденное ребро.")
+            raise ValueError(tr("Вырожденное ребро.",
+                                "Degenerate edge."))
         parts = [first_part, second_part]
     wire(parts, True)
     return Profile(parts, True, "")
@@ -103,18 +109,22 @@ def _closed_spline_profile(curve):
 
 def profile(items, anchor=""):
     if not items:
-        raise ValueError("В эскизе нет рабочих линий.")
+        raise ValueError(tr("В эскизе нет рабочих линий.",
+                            "The sketch has no defining edges."))
     if any(isinstance(g, Part.Circle) for _, g in items):
         if len(items) != 1:
-            raise ValueError("Оставьте один контур.")
+            raise ValueError(tr("Оставьте один контур.",
+                                "Keep only one profile."))
         return Profile([], True, "", items[0][1])
     for _, g in items:
         if not isinstance(g, (Part.LineSegment, Part.ArcOfCircle, Part.BSplineCurve)):
-            raise ValueError("Допустимы только отрезки, дуги, окружности и B-сплайны.")
+            raise ValueError(tr("Допустимы только отрезки, дуги, окружности и B-сплайны.",
+                                "Use only line segments, circular arcs, circles and B-splines."))
     for _, g in items:
         if isinstance(g, Part.BSplineCurve) and sp.is_closed_curve(g):
             if len(items) != 1:
-                raise ValueError("В эскизе несколько отдельных контуров. Оставьте один.")
+                raise ValueError(tr("В эскизе несколько отдельных контуров. Оставьте один.",
+                                    "The sketch contains separate profiles. Keep only one."))
             return _closed_spline_profile(g)
     nodes, links, ends = [], [], {}
     for key, g in items:
@@ -125,7 +135,8 @@ def profile(items, anchor=""):
         for i, p in enumerate((start, end)):
             hits = [j for j, q in enumerate(nodes) if (p-q).Length <= EPS]
             if len(hits) > 1:
-                raise ValueError("Неоднозначный стык.")
+                raise ValueError(tr("Неоднозначный стык.",
+                                    "Ambiguous joint."))
             if not hits:
                 nodes.append(p)
                 links.append([])
@@ -133,23 +144,29 @@ def profile(items, anchor=""):
             links[j].append((key, i, g))
             ends[key, i] = j
         if ends[key, 0] == ends[key, 1]:
-            raise ValueError("Вырожденное ребро.")
+            raise ValueError(tr("Вырожденное ребро.",
+                                "Degenerate edge."))
     if any(len(row) > 2 for row in links):
-        raise ValueError("Ветвление контура.")
+        raise ValueError(tr("Ветвление контура.",
+                            "The profile branches."))
     tips = [j for j, row in enumerate(links) if len(row) == 1]
     if len(tips) not in (0, 2):
         if len(tips) == 4:
-            raise ValueError("В эскизе два отдельных контура. Оставьте один.")
-        raise ValueError("Оставьте один связный контур без разрывов.")
+            raise ValueError(tr("В эскизе два отдельных контура. Оставьте один.",
+                                "The sketch contains two separate profiles. Keep only one."))
+        raise ValueError(tr("Оставьте один связный контур без разрывов.",
+                            "Use one continuous profile without gaps."))
     names = {f"{links[j][0][0]}:{links[j][0][1]}": j for j in tips}
     if tips and anchor and anchor not in names:
-        raise ValueError("Начало потеряно. Задайте направление заново на панели.")
+        raise ValueError(tr("Начало потеряно. Задайте направление заново на панели.",
+                            "The starting edge has changed. Reset the start point in the task panel."))
     j = names[anchor] if tips and anchor else min(tips or [0], key=lambda k: (nodes[k].x, nodes[k].y))
     used, parts = set(), []
     for _ in items:
         option = next((x for x in links[j] if x[0] not in used), None)
         if not option:
-            raise ValueError("В эскизе несколько отдельных контуров.")
+            raise ValueError(tr("В эскизе несколько отдельных контуров.",
+                                "The sketch contains separate profiles."))
         key, i, g = option
         if not parts:
             anchor = f"{key}:{i}" if tips else ""
@@ -183,7 +200,8 @@ def wire(parts, closed):
                              (getattr(s, "closed_source", False) or
                               getattr(s, "periodic_curve", False)))
             if sp.part_self_intersects(s, single_closed):
-                raise ValueError("Самопересечение сплайна.")
+                raise ValueError(tr("Самопересечение сплайна.",
+                                    "The spline intersects itself."))
     for i, e in enumerate(check_edges):
         for j, other in enumerate(check_edges[:i]):
             allowed = []
@@ -206,13 +224,15 @@ def wire(parts, closed):
             if overlap > EPS or any(
                     all((v.Point-p).Length > EPS for p in allowed)
                     for v in points):
-                raise ValueError("Самопересечение или наложение рёбер.")
+                raise ValueError(tr("Самопересечение или наложение рёбер.",
+                                    "Edges intersect or overlap."))
     edges = []
     for s in parts:
         edges.extend(_part_edges(s))
     w = Part.Wire(edges)
     if not w.isValid() or w.isClosed() != closed:
-        raise ValueError("Некорректный контур.")
+        raise ValueError(tr("Некорректный контур.",
+                            "Invalid profile."))
     return w
 
 
@@ -228,7 +248,8 @@ def _profile_sign(p):
                 points.extend(sample)
         area = sp.smoothstep_polygon(points)
         if abs(area) <= EPS:
-            raise ValueError("Вырожденный контур.")
+            raise ValueError(tr("Вырожденный контур.",
+                                "Degenerate profile."))
         return 1 if area > 0 else -1
     return 1 if Part.Face(wire(p.parts, True)).normalAt(0, 0).z > 0 else -1
 
@@ -240,14 +261,16 @@ def _full_intersection_shape(segment, d):
         direction = segment.b-segment.a
         length = direction.Length
         if length <= EPS:
-            raise ValueError("Вырожденное ребро.")
+            raise ValueError(tr("Вырожденное ребро.",
+                                "Degenerate edge."))
         direction = direction*(1.0/length)
         span = max(1000.0, 100.0*max(1.0, abs(float(d)), length))
         middle = (segment.a+segment.b)*0.5
         return Part.makeLine(middle-direction*span, middle+direction*span)
     radius = (segment.a-segment.center).Length
     if radius <= EPS:
-        raise ValueError("Внутренний радиус исчезает. Уменьшите толщину.")
+        raise ValueError(tr("Внутренний радиус исчезает. Уменьшите толщину.",
+                            "The inner radius collapses. Reduce the thickness."))
     return Part.makeCircle(radius, segment.center, Z)
 
 
@@ -255,7 +278,8 @@ def _section_points(shape_a, shape_b):
     try:
         common = shape_a.common(shape_b)
         if not common.isNull() and common.Length > EPS:
-            raise ValueError("Наложение границ смещения.")
+            raise ValueError(tr("Наложение границ смещения.",
+                                "The offset boundaries overlap."))
     except ValueError:
         raise
     except Exception:
@@ -277,7 +301,8 @@ def _analytic_junction(a, b, pivot):
                   key=lambda q: (q-pivot).Length)
     if not hits or (len(hits) > 1 and abs((hits[0]-pivot).Length -
                                          (hits[1]-pivot).Length) <= EPS):
-        raise ValueError("Неоднозначный стык смещения.")
+        raise ValueError(tr("Неоднозначный стык смещения.",
+                            "Ambiguous offset joint."))
     return hits[0]
 
 
@@ -290,7 +315,8 @@ def _spline_junction(a, b, pivot, d):
     hits = sorted(hits, key=lambda q: (q-pivot).Length)
     if len(hits) > 1 and abs((hits[0]-pivot).Length -
                              (hits[1]-pivot).Length) <= EPS:
-        raise ValueError("Неоднозначный стык смещения.")
+        raise ValueError(tr("Неоднозначный стык смещения.",
+                            "Ambiguous offset joint."))
     return hits[0]
 
 
@@ -340,10 +366,12 @@ def _validate_offset_parts(p, parts):
     for s, original in zip(parts, p.parts):
         if _is_spline(s):
             if s.edge_length() <= EPS:
-                raise ValueError("Контур исчезает. Уменьшите толщину.")
+                raise ValueError(tr("Контур исчезает. Уменьшите толщину.",
+                                    "The profile collapses. Reduce the thickness."))
         elif (s.a-s.b).Length <= EPS or (
                 not s.sign and (s.b-s.a).dot(original.b-original.a) <= 0):
-            raise ValueError("Контур исчезает. Уменьшите толщину.")
+            raise ValueError(tr("Контур исчезает. Уменьшите толщину.",
+                                "The profile collapses. Reduce the thickness."))
 
 
 def offset(p, d):
@@ -359,8 +387,10 @@ def offset(p, d):
             last_need = exc
             continue
     if last_need is not None:
-        raise ValueError("Не удалось найти локальное пересечение границ смещения.")
-    raise ValueError("Неоднозначный стык смещения.")
+        raise ValueError(tr("Не удалось найти локальное пересечение границ смещения.",
+                            "Could not find a nearby intersection of the offset boundaries."))
+    raise ValueError(tr("Неоднозначный стык смещения.",
+                        "Ambiguous offset joint."))
 
 
 def _parts_polygon(parts):
@@ -382,7 +412,8 @@ def _check_boundaries(outer, inner, outer_parts, inner_parts):
         common = outer.common(inner)
         if not common.isNull():
             if common.Length > EPS or common.Vertexes:
-                raise ValueError("Границы смещения пересекаются.")
+                raise ValueError(tr("Границы смещения пересекаются.",
+                                    "The offset boundaries intersect."))
     except ValueError:
         raise
     except Exception:
@@ -390,23 +421,28 @@ def _check_boundaries(outer, inner, outer_parts, inner_parts):
     outer_poly = _parts_polygon(outer_parts)
     inner_poly = _parts_polygon(inner_parts)
     if len(outer_poly) < 3 or len(inner_poly) < 3:
-        raise ValueError("Внутренняя граница исчезла.")
+        raise ValueError(tr("Внутренняя граница исчезла.",
+                            "The inner boundary has collapsed."))
     for point_value in inner_poly:
         if not sp.point_in_polygon(point_value, outer_poly):
-            raise ValueError("Внутренний контур исчезает. Уменьшите толщину.")
+            raise ValueError(tr("Внутренний контур исчезает. Уменьшите толщину.",
+                                "The inner profile collapses. Reduce the thickness."))
 
 
 def build(p, side, t, height, reversed):
     if not all(isfinite(x) and x > 0 for x in (t, height)):
-        raise ValueError("Толщина и высота должны быть положительными.")
+        raise ValueError(tr("Толщина и высота должны быть положительными.",
+                            "Thickness and height must be positive."))
     modes = ('Inside', 'Outside') if p.closed else ('Left', 'Right')
     if side not in (*modes, 'Symmetric'):
-        raise ValueError("Выберите режим для этого типа контура.")
+        raise ValueError(tr("Выберите режим для этого типа контура.",
+                            "Select an offset mode that matches the profile."))
     lo, hi = {modes[0]: (0, t), modes[1]: (-t, 0), 'Symmetric': (-t/2, t/2)}[side]
     if p.closed:
         if p.circle is not None:
             if p.circle.Radius-hi <= EPS:
-                raise ValueError(f"При толщине {t:g} мм внутренний контур исчезает.")
+                raise ValueError(tr(f"При толщине {t:g} мм внутренний контур исчезает.",
+                                    f"The inner profile collapses at a thickness of {t:g} mm."))
             outer, inner = [Part.Wire([Part.makeCircle(p.circle.Radius-d, p.circle.Location)])
                             for d in (lo, hi)]
         else:
@@ -416,7 +452,8 @@ def build(p, side, t, height, reversed):
             _check_boundaries(outer, inner, outer_parts, inner_parts)
         face = Part.makeFace([outer, inner], "Part::FaceMakerBullseye")
         if len(face.Faces) != 1 or len(face.Wires) != 2 or Part.Face(outer).Area <= Part.Face(inner).Area:
-            raise ValueError("Внутренняя граница исчезла.")
+            raise ValueError(tr("Внутренняя граница исчезла.",
+                                "The inner boundary has collapsed."))
     else:
         _, x = offset(p, lo)
         _, y = offset(p, hi)
@@ -435,5 +472,6 @@ def build(p, side, t, height, reversed):
         face = Part.Face(Part.Wire(edges))
     solid = face.extrude(Z*(-height if reversed else height))
     if not face.isValid() or not solid.isValid() or len(solid.Solids) != 1 or solid.Volume <= 0:
-        raise ValueError("Полоса пересекает себя. Проверьте толщину.")
+        raise ValueError(tr("Полоса пересекает себя. Проверьте толщину.",
+                            "The wall intersects itself. Check the thickness."))
     return solid.Solids[0]

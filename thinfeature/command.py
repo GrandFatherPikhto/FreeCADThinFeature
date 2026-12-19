@@ -3,6 +3,7 @@ from pathlib import Path
 import FreeCADGui as Gui
 import FreeCAD as App
 from PySide import QtCore, QtWidgets, QtGui
+from .i18n import feature_name, tr
 from .feature import read
 
 NAME = "ThinFeature_Create"
@@ -13,7 +14,7 @@ _registered = False
 def show(body, sketch, obj=None):
     from .task_panel import Panel
     if Gui.Control.activeDialog() or Gui.activeDocument().getInEdit():
-        raise ValueError("Сначала завершите редактирование.")
+        raise ValueError(tr("Сначала завершите редактирование.", "Finish editing first."))
     panel = Panel(body, sketch, obj)
     Gui.Control.showDialog(panel)
     panel.update()
@@ -21,8 +22,8 @@ def show(body, sketch, obj=None):
 
 class Command:
     def GetResources(self):
-        return {"Pixmap": ICON, "MenuText": "Буртик",
-                "ToolTip": "Выберите эскиз или его ребро. Буртик строится по всему эскизу."}
+        return {"Pixmap": ICON, "MenuText": feature_name(),
+                "ToolTip": tr("Выберите эскиз или его ребро. Буртик строится по всему эскизу.", "Select a sketch or one of its edges. Flange uses the entire sketch.")}
 
     def IsActive(self):
         return App.ActiveDocument is not None
@@ -35,14 +36,15 @@ class Command:
                 or any(item.Object != sketch or any(
                     name and not name.startswith("Edge") for name in item.SubElementNames
                 ) for item in selection)):
-            App.Console.PrintError("Выберите один эскиз или его ребро.\n")
+            App.Console.PrintError(tr("Выберите один эскиз или его ребро.", "Select one sketch or one of its edges.") + "\n")
             return
         owner = sketch.getParentGeoFeatureGroup()
         if not owner or not owner.isDerivedFrom("PartDesign::Body"):
-            App.Console.PrintError("Выбранный эскиз должен находиться внутри Body.\n")
+            App.Console.PrintError(tr("Выбранный эскиз должен находиться внутри Body.", "The selected sketch must belong to a Body.") + "\n")
             return
         if body and body != owner:
-            App.Console.PrintError(f"Активно другое тело. Дважды щёлкните по «{owner.Label}» в дереве.\n")
+            App.Console.PrintError(tr("Активно другое тело. Дважды щёлкните по «{}» в дереве.",
+                                      "Another Body is active. Double-click {} in the tree.").format(owner.Label) + "\n")
             return
         try:
             read(sketch)
@@ -64,6 +66,15 @@ class ViewProvider:
         return True
 
 
+class FlangeToolbar(QtWidgets.QToolBar):
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if event.type() == QtCore.QEvent.LanguageChange:
+            self.setWindowTitle(feature_name())
+            for action in self.actions():
+                action.setText(feature_name())
+
+
 def toolbar(workbench=None):
     win = Gui.getMainWindow()
     bar = win.findChild(QtWidgets.QToolBar, "ThinFeatureToolbar")
@@ -72,9 +83,9 @@ def toolbar(workbench=None):
         workbench = type(Gui.activeWorkbench()).__name__
     active = workbench == "PartDesignWorkbench"
     if active and bar is None:
-        bar = QtWidgets.QToolBar("Буртик", win)
+        bar = FlangeToolbar(feature_name(), win)
         bar.setObjectName("ThinFeatureToolbar")
-        action = bar.addAction(QtGui.QIcon(ICON), "Буртик")
+        action = bar.addAction(QtGui.QIcon(ICON), feature_name())
         action.triggered.connect(lambda checked=False: Gui.runCommand(NAME))
         win.addToolBar(bar)
     if bar is not None:

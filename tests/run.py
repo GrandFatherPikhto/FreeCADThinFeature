@@ -404,6 +404,27 @@ class SplineGeometry(unittest.TestCase):
                         self.assertLessEqual(_distance_to_solid_edges(solid, point_value),
                                              EXACT_TOL)
 
+    def test_multiple_turns_are_not_a_circle(self):
+        curve = Part.BSplineCurve()
+        curve.interpolate([V(10 * math.cos(3 * math.pi * i / 16),
+                             10 * math.sin(3 * math.pi * i / 16))
+                           for i in range(32)], True)
+        with self.assertRaisesRegex(ValueError, "Самопересечение"):
+            profile([(0, curve)])
+
+    def test_interpolated_points_do_not_prove_circularity(self):
+        self.assertIsNone(profile([(0, periodic_ellipse(10, 10, 32))]).circle)
+
+
+    def test_rational_double_turn(self):
+        circle = rational_circle()
+        poles = circle.getPoles()
+        weights = circle.getWeights()
+        twice = bspline(poles[:-1] + poles, 2, list(range(9)),
+                        [3] + [2] * 7 + [3], weights[:-1] + weights)
+        with self.assertRaisesRegex(ValueError, "Самопересечение"):
+            profile([(0, twice)])
+
     def test_s04_periodic_spline(self):
         curve = periodic_ellipse()
         self.assertIsInstance(curve, Part.BSplineCurve)
@@ -546,6 +567,39 @@ class Body(unittest.TestCase):
         self.assertTrue(o.Shape.isValid())
         self.assertEqual(len(o.Shape.Solids), 1)
         self.assertAlmostEqual(o.Shape.Volume, expected, delta=expected*1e-6)
+
+    def test_external_rectangle(self):
+        source = self.sketch(rect())
+        s = self.body.newObject('Sketcher::SketchObject', 'Projection')
+        for i in (4, 1, 3, 2):
+            s.addExternal(source.Name, f'Edge{i}', True)
+        self.doc.recompute()
+        self.assertEqual(s.GeometryCount, 0)
+        self.assertTrue(read(s).closed)
+        self.volume(create(self.body, s, '', 'Inside'), 1120)
+
+    def test_external_mixed(self):
+        source = self.sketch(lines((0, 0), (30, 0), (30, -10)))
+        s = self.sketch(lines((30, 0), (30, 20)), z=3)
+        s.addExternal(source.Name, 'Edge1', True)
+        s.addExternal(source.Name, 'Edge2', False)
+        self.doc.recompute()
+        p = read(s)
+        self.assertEqual(len(p.parts), 2)
+        o = create(self.body, s, p.anchor, 'Left')
+        self.volume(o, 480)
+        self.assertAlmostEqual(o.Shape.BoundBox.ZMin, 3)
+        source.addConstraint(Sketcher.Constraint('DistanceX', 0, 1, -10.0))
+        self.volume(o, 580)
+        self.assertEqual(o.StartAnchor, p.anchor)
+
+    def test_external_construction(self):
+        source = self.sketch(rect())
+        s = self.body.newObject('Sketcher::SketchObject', 'Projection')
+        s.addExternal(source.Name, 'Edge1', False)
+        self.doc.recompute()
+        with self.assertRaisesRegex(ValueError, 'вспомогательные'):
+            read(s)
 
     def test_join(self):
         box = self.base()

@@ -12,6 +12,36 @@ sys.path.insert(0, str(root))
 
 
 def check(out):
+    def check_preview(panel, modes, label):
+        from PySide import QtGui
+        view = Gui.activeDocument().activeView()
+        view.viewAxonometric()
+        view.fitAll()
+        Gui.updateGui()
+        for mode in modes:
+            panel.clear()
+            camera = view.getCameraNode()
+            camera.nearDistance.setValue(0)
+            panel.side.setCurrentIndex(panel.side.findData(mode))
+            panel.update()
+            Gui.updateGui()
+            assert panel.params and panel.params[1] == mode, panel.message.text()
+            if panel.clip:
+                assert camera.nearDistance.getValue() <= 0
+            image_path = str(log.parent / f'{label}-{mode}.png')
+            view.saveImage(image_path, 480, 360, 'White')
+            image = QtGui.QImage(image_path)
+            assert not image.isNull()
+            # Исключаем углы с навигационным кубом и осями.
+            pixels = 0
+            for x in range(100, 380, 3):
+                for y in range(80, 280, 3):
+                    color = image.pixelColor(x, y)
+                    if color.blue() > color.red() + 40 and color.green() > color.red() + 30:
+                        pixels += 1
+            print(label, mode, pixels, file=out, flush=True)
+            assert pixels > 40, image_path
+
     print(App.Version(), Gui.listCommands().count('ThinFeature_Create'), file=out, flush=True)
     assert Gui.listCommands().count("ThinFeature_Create")==1
     from thinfeature import command, task_panel
@@ -29,6 +59,18 @@ def check(out):
     print('bars',len(bars),file=out,flush=True)
     assert not bars[0].isHidden()
     assert len(bars)==1 and len(bars[0].actions())==1
+    if stage == 'create':
+        original = Gui.getLocale()
+        try:
+            for locale, title in [('English', 'Flange'), ('Russian', 'Буртик')]:
+                Gui.setLocale(locale)
+                Gui.updateGui()
+                assert command.Command().GetResources()['MenuText'] == title
+                assert bar.windowTitle() == bar.actions()[0].text() == title
+                print(locale, title, file=out)
+        finally:
+            Gui.setLocale(original)
+            Gui.updateGui()
     if stage == 'restore':
         doc = App.openDocument(path)
     else:
@@ -41,6 +83,20 @@ def check(out):
             doc.recompute()
             print(o.Proxy, o.Shape.Volume,file=out)
             assert o.isValid() and abs(o.Shape.Volume-600)<1e-5
+            other = App.openDocument(str(log.parent / 'spline.FCStd'))
+            try:
+                import runpy
+                api = runpy.run_path(str(root / 'tests' / 'run.py'))
+                obj = other.ThinFeature
+                anchor = obj.StartAnchor
+                api['_edit_sketch_pole'](other.Sketch, 0, 2, (12, 14))
+                obj.Height = 6
+                other.recompute()
+                assert obj.isValid() and obj.Shape.isValid() and obj.StartAnchor == anchor
+                assert abs(obj.Shape.Volume - other.Sketch.Shape.Length * 12) < 0.1
+                print('spline restored', obj.Shape.Volume, file=out)
+            finally:
+                App.closeDocument(other.Name)
             return
         body = doc.addObject('PartDesign::Body','Body')
         Gui.activeDocument().activeView().setActiveObject('pdbody', None)
@@ -67,6 +123,8 @@ def check(out):
             Gui.updateGui()
             assert len(panels) == count + 1
             assert panels[-1].sketch == s and panels[-1].params[1] == 'Inside'
+            if not count:
+                check_preview(panels[-1], ('Inside', 'Outside', 'Symmetric'), 'circle')
             panels[-1].reject()
             assert Gui.Selection.getSelection() == [s]
             Gui.updateGui()
@@ -83,6 +141,7 @@ def check(out):
         panel = panels[-1]
         print(panel.message.text(),panel.params,file=out,flush=True)
         assert panel.params
+        check_preview(panel, ('Left', 'Right', 'Symmetric'), 'line')
         panel.thickness.setText('0 mm')
         buttons = Gui.getMainWindow().findChildren(QtWidgets.QDialogButtonBox)
         print([(b.objectName(),b.isVisible(),b.button(QtWidgets.QDialogButtonBox.Ok).isEnabled()) for b in buttons if b.button(QtWidgets.QDialogButtonBox.Ok)],file=out)
@@ -112,6 +171,66 @@ def check(out):
         assert o.Thickness.Value==2 and edit.node is None and body.Tip==o
         assert doc.UndoCount == 1
         doc.saveAs(path)
+        # Поперечная стенка пересекает скрытую. В предпросмотре нужны обе.
+        cross = body.newObject('Sketcher::SketchObject', 'Cross')
+        cross.addGeometry(Part.LineSegment(App.Vector(20,-10,0), App.Vector(20,10,0)))
+        doc.recompute()
+        o.Visibility = False
+        before = body.ViewObject.RootNode.getNumChildren()
+        panel = task_panel.Panel(body, cross)
+        Gui.Control.showDialog(panel)
+        for mode in ('Left', 'Right', 'Symmetric'):
+            panel.side.setCurrentIndex(panel.side.findData(mode))
+            panel.update()
+            assert panel.params and panel.params[1] == mode, panel.message.text()
+            from pivy import coin
+            surfaces = [n for n in panel.node.getChildren() if isinstance(n, coin.SoSeparator)]
+            assert len(surfaces) == 2 and not o.Visibility
+            assert body.ViewObject.RootNode.getNumChildren() == before + 1
+        panel.reject()
+        assert not o.Visibility and body.ViewObject.RootNode.getNumChildren() == before
+        other = App.newDocument()
+        try:
+            import time, statistics, runpy
+            api = runpy.run_path(str(root / 'tests' / 'run.py'))
+            b = other.addObject('PartDesign::Body', 'Body')
+            b.Placement = App.Placement(App.Vector(90,20,50), App.Rotation(App.Vector(0,0,1),30))
+            sketch = b.newObject('Sketcher::SketchObject', 'Sketch')
+            sketch.addGeometry(api['cubic']([(0,0),(12,8),(28,-8),(40,0)]))
+            other.recompute()
+            Gui.activeDocument().activeView().setActiveObject('pdbody', b)
+            Gui.Selection.clearSelection()
+            Gui.Selection.addSelection(sketch)
+            bars[0].actions()[0].trigger()
+            Gui.updateGui()
+            panel = panels[-1]
+            assert panel.sketch == sketch and panel.node is not None
+            check_preview(panel, ('Left', 'Right', 'Symmetric'), 'spline')
+            times = []
+            for value in (1.6, 1.8, 2.2, 2.4, 2):
+                start = time.perf_counter()
+                panel.thickness.setText(f'{value} mm')
+                Gui.updateGui()
+                times.append(round(1000 * (time.perf_counter() - start), 1))
+                assert panel.node is not None and panel.params[2] == value
+            print('preview ms', times, statistics.median(times), file=out, flush=True)
+            assert panel.accept(), panel.message.text()
+            Gui.updateGui()
+            obj = b.Tip
+            assert obj.isValid() and obj.Side == 'Symmetric'
+            assert abs(obj.Shape.Volume - sketch.Shape.Length * 10) < 0.1
+            assert obj.ViewObject.Proxy.doubleClicked(obj.ViewObject)
+            Gui.updateGui()
+            edit = panels[-1]
+            edit.thickness.setText('3 mm')
+            assert edit.node is not None
+            edit.reject()
+            assert obj.Thickness.Value == 2 and edit.node is None
+            other.saveAs(str(log.parent / 'spline.FCStd'))
+        finally:
+            if Gui.Control.activeDialog():
+                Gui.Control.closeDialog()
+            App.closeDocument(other.Name)
     finally:
         if Gui.Control.activeDialog():
             Gui.Control.closeDialog()

@@ -1,35 +1,70 @@
-# FreeCADThinFeature — Буртик
+# FreeCADThinFeature
 
-Команда Part Design создаёт редактируемую стенку по одному эскизу. Проверено на Windows с FreeCAD 26.3.0, сборка 20261203 (bdfd04f95), Python 3.13.18.
+**English** · [Русский](README_ru.md)
 
-## Установка
+**Flange** adds a parametric thin wall to a FreeCAD Part Design Body from a single sketch. Draw a closed profile for a locating lip around a lid, or an open path for a rib with flat ends. Edit the sketch later and the wall follows it while keeping its thickness.
 
-Из корня проекта в PowerShell выполни
+The command appears in Part Design as **Flange** in English and **Буртик** in Russian. Other interface languages use English. Existing feature labels are preserved.
 
-```powershell
-.\Install.ps1 -WhatIf
-.\Install.ps1
+## Install on Windows
+
+Tested on Windows 11 with FreeCAD 26.3.0 (build 20261203, bdfd04f95) and the bundled Python 3.13.18.
+
+1. Clone this repository or extract the ZIP into a permanent folder.
+2. Open PowerShell in the folder containing `InitGui.py`. Run the following commands to preview the installation and then create the link.
+
+   ```powershell
+   .\Install.ps1 -WhatIf
+   .\Install.ps1
+   ```
+
+3. Save your work, restart FreeCAD and switch to Part Design. Look for the ![Flange icon](Resources/icons/ThinFeature.svg) **Flange** button.
+
+The installer creates a directory junction from `%APPDATA%\FreeCAD\v26-3\Mod\FreeCADThinFeature` to this folder. Keep the folder in place. The installer checks an existing link and leaves unrelated folders untouched. For a different profile, run the following in the FreeCAD Python console and supply the printed folder to `Install.ps1 -ModPath`.
+
+```python
+import os, FreeCAD as App
+print(os.path.join(App.getUserAppDataDir(), "Mod"))
 ```
 
-По умолчанию скрипт создаёт ссылку типа Junction из `%APPDATA%\FreeCAD\v26-3\Mod\FreeCADThinFeature` на каталог проекта. Путь получен через `FreeCAD.getUserAppDataDir()`. Оставь проект на месте. При повторном запуске скрипт проверяет ссылку. Чужой каталог или ссылку не заменяет. Сохрани документы и перезапусти FreeCAD.
+For a one-time trial, use `.\Launch.ps1` before installation. Load the add-on whenever you reopen an FCStd file that uses Flange.
 
-Для установки в каталог программы можно вместо установки в профиль выполнить одну команду
+## Make a lip on a lid
 
-```powershell
-.\Install.ps1 -ModPath "$env:LOCALAPPDATA\Programs\FreeCAD 26.3\Mod"
-```
+1. Create a 60 × 40 × 3 mm base in a Part Design Body.
+2. Sketch a centered 40 × 20 mm rectangle on its top face. Close the sketch editor.
+3. Select the sketch in the tree or pick one of its edges. The command uses the entire sketch.
+4. Click **Flange**. Choose **Inside**, set **Thickness** to 2 mm and **Height** to 5 mm. Check the preview and click **OK**.
+5. The part volume is now 8,320 mm³. Change the sketch width to 50 mm and recompute to get 8,520 mm³.
 
-Для разового запуска до установки используй `.\Launch.ps1`. Он передаёт корень проекта в FreeCAD через параметр `-M`. Для последующего редактирования документов запускай FreeCAD с подключённым модулем.
+Double-click the feature to reopen its task panel or edit its properties in the Data tab.
 
-## Пример
+## Choose the wall position
 
-1. В Part Design активируй Body и создай основание 60 × 40 × 3 мм.
-2. На верхней грани нарисуй по центру прямоугольник 40 × 20 мм. Закрой редактор и выбери эскиз в дереве или щёлкни по его ребру в окне модели. Команда использует весь эскиз, даже если выделено только одно ребро.
-3. Нажми «Буртик». Выбери «Внутрь», толщину 2 мм и высоту 5 мм. Проверь голубой предпросмотр и нажми ОК.
-4. Объём детали составит 8320 мм³. Измени ширину прямоугольника на 50 мм и получишь 8520 мм³.
-5. Для изменения параметров дважды щёлкни по операции или воспользуйся редактором свойств.
+| Profile | Offset | Wall placement |
+| --- | --- | --- |
+| Closed | Inside / Outside | The sketch defines the outer / inner boundary |
+| Open | Left / Right | The wall lies on the selected side of the orange direction arrow |
+| Either | Symmetric | Half the total thickness on each side |
 
-Если кнопки нет, проверь окно отчёта и выполни в консоли Python FreeCAD
+**Reverse extrusion direction** flips the height direction independently of the offset. For an open path the initial start point has the smaller local X, then Y. Left follows the local +Z axis crossed with the path tangent. The feature remembers the start using `StartAnchor`. If you replace the starting edge, use **Reset start point** and check the arrow.
+
+## How the preview and Body work
+
+Blue shows new material. Gray shows a hidden base feature. Overlapping regions already belong to the Body, so the blue preview can appear in several pieces. Hiding an earlier feature leaves its geometry in later operations. Use separate Bodies for independent walls.
+
+The first flange in an empty Body creates a solid. Later features must add volume and leave one valid solid. The add-on uses `PartDesign::FeaturePython`, `BaseFeature` and the persistent proxy `thinfeature.feature.ThinFeature`. The editable properties are `Profile`, `Thickness`, `Height`, `Side` and `Reversed`.
+
+## Supported geometry and limits
+
+- One continuous open or closed path of line segments, circular arcs and B-splines, or a single circle. Endpoint tolerance is 0.0000001 mm.
+- Defining edges from **External projection** (`G, X`) can be combined with native sketch geometry. Project individual edges. Construction geometry is ignored.
+- Spline offsets are approximate. Tight bends, complex concave joints and offsets that collapse or cross may require a smaller thickness or a simpler profile.
+- Gaps, branches, multiple independent profiles and self-intersections are rejected. Variable thickness, grooves and two-sided extrusion are outside the current scope.
+
+## Diagnostics and tests
+
+If the button is missing, check Report view. With a sketch selected, run the following in the FreeCAD Python console. The count should be 1.
 
 ```python
 import FreeCADGui as Gui
@@ -37,28 +72,12 @@ print(Gui.listCommands().count("ThinFeature_Create"))
 Gui.runCommand("ThinFeature_Create")
 ```
 
-Ожидается одна регистрация. Если активного тела нет, команда определяет Body по выделенному эскизу. Если активно другое тело, сначала активируй нужное двойным щелчком в дереве.
-
-## Геометрия и история
-
-Модуль использует `PartDesign::FeaturePython` и предыдущую операцию из `BaseFeature`. Класс `thinfeature.feature.ThinFeature` восстанавливается при открытии FCStd. В пустом Body буртик становится первым телом. При объединении нужен положительный прирост объёма и ровно одно корректное твёрдое тело.
-
-Допуск стыковки равен 0,0000001 мм. Поддерживаются одна окружность или одна цепочка из прямых и круговых дуг. Вспомогательные элементы пропускаются. Замкнутый контур допускает режимы Inside и Outside, открытый — Left и Right. Symmetric откладывает половину толщины по обе стороны. Reversed меняет только направление выдавливания.
-
-Оранжевая стрелка показывает начало обхода открытого профиля. Первым выбирается меньший конец по локальным X, затем Y. Слева означает направление +Z × касательная. Свойство StartAnchor хранит идентификатор геометрии и номер конца. После удаления начального элемента нажми «Задать начало заново» и проверь стрелку.
-
-Разрывы, ветвления, самопересечения и исчезновение внутреннего контура требуют исправления эскиза или толщины. При сложных вогнутых стыках смещение может быть отклонено. Сплайны, независимые контуры, переменная толщина, вырезание и двусторонняя высота в эту версию не входят.
-
-## Проверка
+Run tests from the repository root in PowerShell.
 
 ```powershell
 .\tests\Test.ps1
 .\tests\Test.ps1 -Gui
+.\tests\Test.ps1 -Gui -Installed
 ```
 
-Первый вариант запускает 12 тестов через Python из комплекта FreeCAD. Второй дополнительно открывает два отдельных процесса FreeCAD с тестовыми файлами настроек. Первый процесс создаёт операцию через кнопку, проверяет невалидную толщину, Undo, Redo и отмену правки, затем сохраняет FCStd. Второй открывает файл, меняет длину и высоту и проверяет объём 600 мм³. Сценарии используют временные документы. Журналы и файлы проверки остаются в `.check`. Для другого пути установки передай `-Bin` с путём к каталогу bin.
-
-Автоматизация проверяет состояние панели и узла предпросмотра. Внешний вид, читаемость стрелки и удобство работы требуют визуальной проверки.
-
-
-
+The first command runs the core suite. The second also starts two FreeCAD processes to test the UI, preview, undo, redo, editing and FCStd restore. The third checks the installed module without adding the repository to the module search path. Pass `-Bin` for a different FreeCAD bin folder. Test documents and logs go to `.check`.
