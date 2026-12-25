@@ -11,7 +11,39 @@ path = str(root / '.check' / 'wall.FCStd')
 sys.path.insert(0, str(root))
 
 
+def active_side(panel):
+    if panel.closed_side is not None and panel.open_side is None:
+        return panel.params[0]
+    if panel.open_side is not None and panel.closed_side is None:
+        return panel.params[1]
+    return None
+
+
 def check(out):
+    def check_profile_child(obj):
+        Gui.updateGui()
+        assert obj.ViewObject.Proxy.claimChildren() == [obj.Profile]
+        body = obj.getParentGeoFeatureGroup()
+        assert obj.Profile.getParentGeoFeatureGroup() == body
+        assert obj.Profile in body.Group
+        # Дерево обновляется по таймеру: одного updateGui недостаточно.
+        flags = QtCore.Qt.MatchExactly | QtCore.Qt.MatchRecursive
+        elapsed = QtCore.QElapsedTimer()
+        elapsed.start()
+        while elapsed.elapsed() < 3000:
+            Gui.updateGui()
+            trees = Gui.getMainWindow().findChildren(QtWidgets.QTreeWidget)
+            items = [item for tree in trees for item in tree.findItems(obj.Label, flags, 0)]
+            if any(
+                item.child(i).text(0) == obj.Profile.Label
+                for item in items for i in range(item.childCount())
+            ):
+                return
+            loop = QtCore.QEventLoop()
+            QtCore.QTimer.singleShot(100, loop.quit)
+            loop.exec()
+        raise AssertionError('Исходный эскиз не вложен в операцию в дереве')
+
     def check_preview(panel, modes, label):
         from PySide import QtGui
         view = Gui.activeDocument().activeView()
@@ -25,7 +57,7 @@ def check(out):
             panel.side.setCurrentIndex(panel.side.findData(mode))
             panel.update()
             Gui.updateGui()
-            assert panel.params and panel.params[1] == mode, panel.message.text()
+            assert panel.params and active_side(panel) == mode, panel.message.text()
             if panel.clip:
                 assert camera.nearDistance.getValue() <= 0
             image_path = str(log.parent / f'{label}-{mode}.png')
@@ -78,6 +110,7 @@ def check(out):
     try:
         if stage == 'restore':
             o = doc.ThinFeature
+            check_profile_child(o)
             doc.Sketch.addConstraint(Sketcher.Constraint('Distance',0,50.0))
             o.Height = 6
             doc.recompute()
@@ -88,6 +121,7 @@ def check(out):
                 import runpy
                 api = runpy.run_path(str(root / 'tests' / 'run.py'))
                 obj = other.ThinFeature
+                check_profile_child(obj)
                 anchor = obj.StartAnchor
                 api['_edit_sketch_pole'](other.Sketch, 0, 2, (12, 14))
                 obj.Height = 6
@@ -97,6 +131,19 @@ def check(out):
                 print('spline restored', obj.Shape.Volume, file=out)
             finally:
                 App.closeDocument(other.Name)
+            compound = App.openDocument(str(log.parent / 'compound.FCStd'))
+            try:
+                obj = compound.ThinFeature
+                check_profile_child(obj)
+                assert compound.Body.AllowCompound
+                obj.Height = 6
+                compound.recompute()
+                assert obj.isValid() and obj.Shape.isValid()
+                assert len(obj.Shape.Solids) == len(compound.Body.Shape.Solids) == 2
+                assert abs(obj.Shape.Volume - 960) < 1e-5
+                print('compound restored', obj.Shape.Volume, file=out)
+            finally:
+                App.closeDocument(compound.Name)
             return
         body = doc.addObject('PartDesign::Body','Body')
         Gui.activeDocument().activeView().setActiveObject('pdbody', None)
@@ -122,7 +169,7 @@ def check(out):
             bars[0].actions()[0].trigger()
             Gui.updateGui()
             assert len(panels) == count + 1
-            assert panels[-1].sketch == s and panels[-1].params[1] == 'Inside'
+            assert panels[-1].sketch == s and active_side(panels[-1]) == 'Inside'
             if not count:
                 check_preview(panels[-1], ('Inside', 'Outside', 'Symmetric'), 'circle')
             panels[-1].reject()
@@ -154,12 +201,14 @@ def check(out):
         assert not Gui.Selection.getSelectionEx()
         print('created',body.Tip,doc.UndoCount,file=out,flush=True)
         assert abs(body.Tip.Shape.Volume-400)<1e-5
+        check_profile_child(body.Tip)
         doc.undo()
         doc.recompute()
         assert not doc.getObject('ThinFeature')
         doc.redo()
         doc.recompute()
         o = doc.ThinFeature
+        check_profile_child(o)
         assert o.ViewObject.Proxy.doubleClicked(o.ViewObject)
         Gui.updateGui()
         edit = panels[-1]
@@ -182,13 +231,56 @@ def check(out):
         for mode in ('Left', 'Right', 'Symmetric'):
             panel.side.setCurrentIndex(panel.side.findData(mode))
             panel.update()
-            assert panel.params and panel.params[1] == mode, panel.message.text()
+            assert panel.params and active_side(panel) == mode, panel.message.text()
             from pivy import coin
             surfaces = [n for n in panel.node.getChildren() if isinstance(n, coin.SoSeparator)]
             assert len(surfaces) == 2 and not o.Visibility
             assert body.ViewObject.RootNode.getNumChildren() == before + 1
         panel.reject()
         assert not o.Visibility and body.ViewObject.RootNode.getNumChildren() == before
+        # R2: сброс одной части разделённой цепочки не снимает диагностику с соседней.
+        from thinfeature.feature import create_multi, read_profiles
+        r2 = App.newDocument()
+        try:
+            r2_body = r2.addObject('PartDesign::Body', 'Body')
+            r2_box = r2_body.newObject('PartDesign::AdditiveBox', 'Box')
+            r2_box.Length, r2_box.Width, r2_box.Height = 100, 80, 3
+            r2_sketch = r2_body.newObject('Sketcher::SketchObject', 'Sketch')
+            r2_sketch.Placement.Base = App.Vector(0, 0, 3)
+            r2_sketch.addGeometry([
+                Part.LineSegment(App.Vector(10, 10, 0), App.Vector(20, 10, 0)),
+                Part.LineSegment(App.Vector(20, 10, 0), App.Vector(30, 10, 0)),
+                Part.LineSegment(App.Vector(10, 50, 0), App.Vector(30, 50, 0)),
+            ])
+            r2.recompute()
+            r2_obj = create_multi(r2_body, r2_sketch, read_profiles(r2_sketch),
+                                  'Inside', 'Left', 1, 5)
+            r2.recompute()
+            store_before = r2_obj.StartAnchors
+            r2_sketch.addConstraint(Sketcher.Constraint('DistanceY', 1, 1, 20.0))
+            r2.recompute()
+            r2_panel = task_panel.Panel(r2_body, r2_sketch, r2_obj)
+            Gui.Control.showDialog(r2_panel)
+            r2_panel.update()
+            lost_before = [p.key for p in r2_panel.profiles if p.anchor_lost]
+            assert len(lost_before) == 2, lost_before
+            first = next(i for i, p in enumerate(r2_panel.profiles) if p.anchor_lost)
+            r2_panel.contour_list.setCurrentRow(first)
+            r2_panel.reset()
+            lost_after_one = [p.key for p in r2_panel.profiles if p.anchor_lost]
+            assert len(lost_after_one) == 1, (lost_before, lost_after_one)
+            assert r2_panel.params is None, r2_panel.message.text()
+            second = next(i for i, p in enumerate(r2_panel.profiles) if p.anchor_lost)
+            r2_panel.contour_list.setCurrentRow(second)
+            r2_panel.reset()
+            assert r2_panel.params is not None, r2_panel.message.text()
+            assert len([p for p in r2_panel.profiles if p.anchor_lost]) == 0
+            r2_panel.reject()
+            assert r2_obj.StartAnchors == store_before
+        finally:
+            if Gui.Control.activeDialog():
+                Gui.Control.closeDialog()
+            App.closeDocument(r2.Name)
         other = App.newDocument()
         try:
             import time, statistics, runpy
@@ -231,6 +323,39 @@ def check(out):
             if Gui.Control.activeDialog():
                 Gui.Control.closeDialog()
             App.closeDocument(other.Name)
+        compound = App.newDocument()
+        try:
+            b = compound.addObject('PartDesign::Body', 'Body')
+            b.AllowCompound = True
+            sketch = b.newObject('Sketcher::SketchObject', 'Sketch')
+            sketch.addGeometry([
+                Part.LineSegment(App.Vector(0, y, 0), App.Vector(40, y, 0))
+                for y in (0, 20)
+            ])
+            compound.recompute()
+            Gui.activeDocument().activeView().setActiveObject('pdbody', b)
+            panel = task_panel.Panel(b, sketch)
+            Gui.Control.showDialog(panel)
+            panel.update()
+            check_preview(panel, ('Left', 'Right', 'Symmetric'), 'compound')
+            assert panel.accept(), panel.message.text()
+            obj = b.Tip
+            assert obj.isValid() and obj.Shape.isValid()
+            assert len(obj.Shape.Solids) == len(b.Shape.Solids) == 2
+            assert abs(obj.Shape.Volume - 800) < 1e-5
+            compound.undo()
+            compound.recompute()
+            assert compound.getObject('ThinFeature') is None
+            compound.redo()
+            compound.recompute()
+            assert len(compound.ThinFeature.Shape.Solids) == 2
+            check_profile_child(compound.ThinFeature)
+            compound.saveAs(str(log.parent / 'compound.FCStd'))
+            print('compound created', compound.ThinFeature.Shape.Volume, file=out)
+        finally:
+            if Gui.Control.activeDialog():
+                Gui.Control.closeDialog()
+            App.closeDocument(compound.Name)
     finally:
         if Gui.Control.activeDialog():
             Gui.Control.closeDialog()

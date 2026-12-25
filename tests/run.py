@@ -552,7 +552,11 @@ class SplineGeometry(unittest.TestCase):
         self.assertTrue(reset.isValid())
 
 
-from thinfeature.feature import create, read
+from thinfeature.feature import (create, read, read_profiles, compute_multi,
+                                 create_multi, apply, encode_anchors,
+                                 decode_anchors, _records_from_profiles, _match_anchors)
+from thinfeature.geometry import (Component, profiles as geo_profiles,
+                                  split_components, unite, build_walls)
 
 
 class Body(unittest.TestCase):
@@ -560,6 +564,7 @@ class Body(unittest.TestCase):
         self.doc = App.newDocument()
         self.addCleanup(App.closeDocument, self.doc.Name)
         self.body = self.doc.addObject('PartDesign::Body', 'Body')
+        self.body.AllowCompound = False
 
     def sketch(self, curves, z=0):
         s = self.body.newObject('Sketcher::SketchObject', 'Sketch')
@@ -704,6 +709,465 @@ class Body(unittest.TestCase):
         self.assertGreater(o.Shape.Volume, old_volume + 0.1)
         self.assertAlmostEqual(o.Shape.BoundBox.YMin, 0.0, delta=1e-4)
         self.assertGreater(o.Shape.BoundBox.YMax, old_box.YMax)
+
+
+def rect_poly(x0, y0, w=10, h=8):
+    return lines((x0, y0), (x0 + w, y0), (x0 + w, y0 + h), (x0, y0 + h), (x0, y0))
+
+
+def inside(shape, x, y, z):
+    try:
+        return bool(shape.isInside(V(x, y, z), 1e-4, True))
+    except TypeError:
+        return bool(shape.isInside(V(x, y, z), 1e-4))
+
+
+class MultiProfile(unittest.TestCase):
+    def setUp(self):
+        self.doc = App.newDocument()
+        self.addCleanup(self._close, self.doc.Name)
+        self.body = self.doc.addObject('PartDesign::Body', 'Body')
+        self.body.AllowCompound = False
+
+    def _close(self, name):
+        try:
+            if App.getDocument(name) is not None:
+                App.closeDocument(name)
+        except Exception:
+            pass
+
+    def sketch(self, curves, z=0):
+        s = self.body.newObject('Sketcher::SketchObject', 'Sketch')
+        s.addGeometry(curves)
+        s.Placement = App.Placement(V(0, 0, z), App.Rotation())
+        self.doc.recompute()
+        return s
+
+    def base100(self):
+        box = self.body.newObject('PartDesign::AdditiveBox', 'Box')
+        box.Length, box.Width, box.Height = 100, 80, 3
+        box.Placement = App.Placement(V(0, 0, 0), App.Rotation())
+        self.doc.recompute()
+        return box
+
+    def make(self, curves, closed_side, open_side, t=1, h=5, reverse=False):
+        s = self.sketch(curves, z=3)
+        profiles = read_profiles(s, "")
+        o = create_multi(self.body, s, profiles, closed_side, open_side,
+                         t, h, reverse)
+        self.doc.recompute()
+        return s, o
+
+    def tol(self, expected):
+        return max(0.0001, abs(expected) * 1e-6)
+
+    def test_m01_four_rectangles(self):
+        self.base100()
+        curves = (rect_poly(10, 10) + rect_poly(70, 10) +
+                  rect_poly(10, 50) + rect_poly(70, 50))
+        s, o = self.make(curves, 'Inside', 'Symmetric')
+        self.assertTrue(o.isValid(), o.State)
+        self.assertEqual(len(o.Shape.Solids), 1)
+        self.assertAlmostEqual(o.Shape.Volume, 24640, delta=self.tol(24640))
+
+    def test_m02_four_circles(self):
+        self.base100()
+        curves = [Part.Circle(V(x, y, 0), Z, 3) for x, y in
+                  ((15, 15), (75, 15), (15, 55), (75, 55))]
+        s, o = self.make(curves, 'Inside', 'Symmetric')
+        expected = 24000 + 100 * math.pi
+        self.assertTrue(o.isValid(), o.State)
+        self.assertEqual(len(o.Shape.Solids), 1)
+        self.assertAlmostEqual(o.Shape.Volume, expected, delta=self.tol(expected))
+
+    def test_m03_mixed_inside_left(self):
+        self.base100()
+        curves = rect_poly(10, 10) + [Part.LineSegment(V(40, 40, 0), V(60, 40, 0))]
+        s = self.sketch(curves, z=3)
+        _, preview, _ = compute_multi(self.body, s, self.body.Tip, "",
+                                      'Inside', 'Left', 1, 5, False)
+        self.assertAlmostEqual(preview.Volume, 260, delta=self.tol(260))
+        self.assertTrue(inside(preview, 50, 40.5, 5))
+        self.assertFalse(inside(preview, 50, 39.5, 5))
+
+    def test_m04_group_switches(self):
+        self.base100()
+        curves = rect_poly(10, 10) + [Part.LineSegment(V(40, 40, 0), V(60, 40, 0))]
+        s, o = self.make(curves, 'Inside', 'Left')
+        self.assertAlmostEqual(o.Shape.Volume, 24260, delta=self.tol(24260))
+        o.ClosedSide = 'Outside'
+        self.doc.recompute()
+        self.assertTrue(o.isValid(), o.State)
+        self.assertAlmostEqual(o.Shape.Volume, 24300, delta=self.tol(24300))
+        o.OpenSide = 'Right'
+        self.doc.recompute()
+        self.assertTrue(o.isValid(), o.State)
+        self.assertAlmostEqual(o.Shape.Volume, 24300, delta=self.tol(24300))
+        _, preview, _ = compute_multi(self.body, s, o.BaseFeature, o.StartAnchors,
+                                      'Outside', 'Right', 1, 5, False)
+        self.assertTrue(inside(preview, 50, 39.5, 5))
+        self.assertFalse(inside(preview, 50, 40.5, 5))
+
+    def test_m05_order_and_analytic(self):
+        closed = lines((0, 0), (10, 0), (10, 8), (0, 8), (0, 0))
+        line = Part.LineSegment(V(20, 0, 0), V(30, 0, 0))
+        arc = Part.ArcOfCircle(Part.Circle(V(30, 10, 0), Z, 10), -math.pi / 2, 0)
+        spline = cubic([(40, 10), (44, 14), (44, 16), (40, 20)])
+        chain = [line, arc, spline]
+        items = [(0, closed[0]), (1, closed[1]), (2, closed[2]), (3, closed[3]),
+                 (4, chain[0]), (5, chain[1]), (6, chain[2])]
+        wall = unite(build_walls(geo_profiles(items), 'Inside', 'Left', 2, 5, False))
+        self.assertTrue(wall.isValid())
+        self.assertEqual(len(wall.Solids), 2)
+        permuted = [(4, chain[0]), (0, closed[0]), (5, chain[1]), (2, closed[2]),
+                    (1, closed[1]), (6, chain[2]), (3, closed[3])]
+        wall2 = unite(build_walls(geo_profiles(permuted), 'Inside', 'Left', 2, 5, False))
+        self.assertAlmostEqual(wall.Volume, wall2.Volume, delta=self.tol(wall.Volume))
+        self.assertTrue(any(isinstance(f.Surface, Part.Plane) for f in wall.Faces))
+
+    def _component(self, *ids):
+        items = [(i, Part.LineSegment(V(0, 0, 0), V(1, 0, 0))) for i in ids]
+        return Component(items, "|".join(sorted(str(i) for i in ids)))
+
+    def test_m06_anchor_matching(self):
+        assigned, lost = _match_anchors([{"ids": ["0"], "anchor": "0:0"}],
+                                        [self._component(0, 2)])
+        self.assertEqual(assigned.get("0|2"), "0:0")
+        self.assertFalse(lost)
+        assigned, lost = _match_anchors([{"ids": ["0", "1"], "anchor": "0:0"}],
+                                        [self._component(0), self._component(1)])
+        self.assertTrue(lost)
+        assigned, lost = _match_anchors([{"ids": ["0"], "anchor": "0:0"},
+                                         {"ids": ["1"], "anchor": "1:0"}],
+                                        [self._component(0, 1)])
+        self.assertTrue(lost)
+        assigned, lost = _match_anchors([{"ids": ["0", "1"], "anchor": "0:0"}],
+                                        [self._component(1, 2)])
+        self.assertTrue(lost)
+
+    def test_m06_add_chain_keeps_anchors(self):
+        s = self.sketch([Part.LineSegment(V(0, 0, 0), V(40, 0, 0))])
+        p0 = read_profiles(s, "")
+        self.assertEqual(len(p0), 1)
+        store = encode_anchors(_records_from_profiles(p0))
+        s.addGeometry([Part.LineSegment(V(0, 20, 0), V(40, 20, 0))])
+        self.doc.recompute()
+        p1 = read_profiles(s, store)
+        self.assertEqual(len(p1), 2)
+        by_key = {p.key: p for p in p1}
+        self.assertEqual(by_key[p0[0].key].anchor, p0[0].anchor)
+        self.assertEqual(len([p for p in p1 if p.anchor_lost]), 0)
+
+    def test_m07_change_dimensions_and_params(self):
+        self.base100()
+        s, o = self.make(rect_poly(10, 10), 'Inside', 'Symmetric')
+        self.assertAlmostEqual(o.Shape.Volume, 24000 + 160, delta=self.tol(24160))
+        s.deleteAllGeometry()
+        s.addGeometry(rect_poly(10, 10, w=20))
+        self.doc.recompute()
+        self.assertTrue(o.isValid(), o.State)
+        self.assertAlmostEqual(o.Shape.Volume, 24260, delta=self.tol(24260))
+        o.Thickness = 2
+        o.Height = 6
+        self.doc.recompute()
+        self.assertTrue(o.isValid(), o.State)
+        self.assertAlmostEqual(o.Shape.Volume, 24000 + 576, delta=self.tol(24576))
+
+    def test_m08_placement_and_reversed(self):
+        self.base100()
+        curves = rect_poly(10, 10) + rect_poly(70, 10)
+        s, o = self.make(curves, 'Inside', 'Symmetric')
+        before = o.Shape.Volume
+        self.body.Placement = App.Placement(V(100, 0, 0), App.Rotation())
+        self.doc.recompute()
+        self.assertTrue(o.isValid(), o.State)
+        self.assertAlmostEqual(o.Shape.Volume, before, delta=self.tol(before))
+        self.assertAlmostEqual(self.body.Shape.BoundBox.XMin, 100, places=3)
+        o.Reversed = True
+        self.doc.recompute()
+        self.assertTrue(o.isValid(), o.State)
+        expected_rev = 24000 + 128
+        self.assertAlmostEqual(o.Shape.Volume, expected_rev, delta=self.tol(expected_rev))
+        self.assertAlmostEqual(self.body.Shape.BoundBox.ZMin, -2, places=3)
+        self.body.Placement = App.Placement(V(100, 0, 0), App.Rotation(Z, 90))
+        self.doc.recompute()
+        self.assertTrue(o.isValid(), o.State)
+        self.assertAlmostEqual(o.Shape.Volume, expected_rev, delta=self.tol(expected_rev))
+
+    def test_m09_errors(self):
+        self.base100()
+        branch = lines((0, 0), (10, 0), (20, 0)) + lines((10, 0), (10, 10))
+        s = self.sketch(branch, z=3)
+        with self.assertRaises(ValueError):
+            read_profiles(s)
+        bowtie = lines((0, 0), (5, 5), (0, 5), (5, 0), (0, 0))
+        s2 = self.sketch(bowtie, z=3)
+        with self.assertRaises(ValueError):
+            read_profiles(s2)
+        cross = [Part.LineSegment(V(10, 10, 0), V(20, 20, 0)),
+                 Part.LineSegment(V(10, 20, 0), V(20, 10, 0))]
+        s3 = self.sketch(cross, z=3)
+        with self.assertRaises(ValueError):
+            read_profiles(s3)
+        s4 = self.sketch([Part.Circle(V(50, 40, 0), Z, 3)], z=3)
+        with self.assertRaises(ValueError):
+            compute_multi(self.body, s4, self.body.Tip, "", 'Inside', 'Symmetric', 6, 5, False)
+        s5 = self.sketch([Part.Circle(V(50, 40, 0), Z, 3)], z=3)
+        with self.assertRaises(ValueError):
+            compute_multi(self.body, s5, self.body.Tip, "", 'Inside', 'Symmetric', 1, 0, False)
+        s6 = self.sketch(rect_poly(30, 30), z=1)
+        with self.assertRaises(ValueError):
+            compute_multi(self.body, s6, self.body.Tip, "", 'Inside', 'Symmetric', 1, 1, False)
+        s7 = self.sketch(rect_poly(10, 10), z=10)
+        with self.assertRaises(ValueError):
+            compute_multi(self.body, s7, self.body.Tip, "", 'Inside', 'Symmetric', 1, 5, False)
+
+    def test_m10_empty_body_and_overlap(self):
+        s = self.sketch([Part.LineSegment(V(0, 0, 0), V(20, 0, 0)),
+                         Part.LineSegment(V(0, 40, 0), V(20, 40, 0))])
+        with self.assertRaises(ValueError):
+            compute_multi(self.body, s, None, "", 'Inside', 'Symmetric', 2, 5, False)
+        s2 = self.sketch([Part.LineSegment(V(0, 0, 0), V(20, 0, 0)),
+                          Part.LineSegment(V(20, 0, 0), V(20, 20, 0))])
+        result, _, _ = compute_multi(self.body, s2, None, "", 'Inside', 'Symmetric', 2, 5, False)
+        self.assertEqual(len(result.Solids), 1)
+        a = build(profile(list(enumerate(rect_poly(0, 0)))), 'Inside', 2, 5, False)
+        b = build(profile(list(enumerate(rect_poly(8, 6)))), 'Inside', 2, 5, False)
+        u1 = a.fuse(b).removeSplitter()
+        u2 = b.fuse(a).removeSplitter()
+        self.assertAlmostEqual(u1.Volume, u2.Volume, delta=self.tol(u1.Volume))
+        self.base100()
+        s3 = self.sketch(rect_poly(10, 10) + rect_poly(70, 10), z=3)
+        profiles = read_profiles(s3, "")
+        o = create_multi(self.body, s3, profiles, 'Inside', 'Symmetric', 1, 5, False)
+        self.doc.recompute()
+        self.assertTrue(o.isValid(), o.State)
+        self.assertEqual(len(o.Shape.Solids), 1)
+
+    def test_r1_new_chain_anchor_saved(self):
+        self.base100()
+        s = self.sketch([Part.LineSegment(V(10, 10, 0), V(20, 10, 0))], z=3)
+        o = create_multi(self.body, s, read_profiles(s, ""), 'Inside', 'Left', 1, 5)
+        self.doc.recompute()
+        s.addGeometry([Part.LineSegment(V(40, 40, 0), V(60, 40, 0))])
+        self.doc.recompute()
+        self.assertTrue(o.isValid(), o.State)
+        records = decode_anchors(o.StartAnchors)
+        self.assertEqual(len(records), 2)
+        added_id = str(s.getGeometryId(1))
+        added = [r for r in records if r["ids"] == [added_id]]
+        self.assertTrue(added, o.StartAnchors)
+        before_anchor = added[0]["anchor"]
+        s.addConstraint(Sketcher.Constraint('DistanceX', 1, 1, 70.0))
+        self.doc.recompute()
+        after_anchor = next(r["anchor"] for r in decode_anchors(o.StartAnchors)
+                            if r["ids"] == [added_id])
+        self.assertEqual(after_anchor, before_anchor)
+        self.assertTrue(o.Shape.isInside(V(65, 39.5, 5), 1e-6, False))
+        self.assertFalse(o.Shape.isInside(V(65, 40.5, 5), 1e-6, False))
+
+    def test_r3_unsupported_anchors_rejected(self):
+        self.assertEqual(decode_anchors(""), [])
+        with self.assertRaises(ValueError):
+            decode_anchors('{"version": 999, "anchors": []}')
+        with self.assertRaises(ValueError):
+            decode_anchors('not json')
+        with self.assertRaises(ValueError):
+            decode_anchors('{"version": 1, "anchors": "bad"}')
+        self.base100()
+        s = self.sketch([Part.LineSegment(V(40, 40, 0), V(60, 40, 0))], z=3)
+        o = create_multi(self.body, s, read_profiles(s, ""), 'Inside', 'Left', 1, 5)
+        self.doc.recompute()
+        self.assertTrue(o.isValid(), o.State)
+        o.StartAnchors = '{"version": 999, "anchors": []}'
+        self.doc.recompute()
+        self.assertFalse(o.isValid())
+        self.assertTrue(o.Shape.isNull())
+
+    def test_r4_legacy_symmetric_groups(self):
+        from pathlib import Path
+        fixture = Path(__file__).resolve().parent / "fixtures" / "legacy_line.FCStd"
+        doc = App.openDocument(str(fixture))
+        self.addCleanup(self._close, doc.Name)
+        obj = doc.ThinFeature
+        doc.recompute()
+        self.assertTrue(obj.isValid(), obj.State)
+        self.assertEqual(obj.Side, "Symmetric")
+        self.assertEqual(obj.ClosedSide, "Symmetric")
+        self.assertEqual(obj.OpenSide, "Symmetric")
+
+    def test_r4_modern_modes_independent_on_reopen(self):
+        from pathlib import Path
+        self.base100()
+        curves = rect_poly(10, 10) + [Part.LineSegment(V(40, 40, 0), V(60, 40, 0))]
+        s = self.sketch(curves, z=3)
+        o = create_multi(self.body, s, read_profiles(s, ""), 'Outside', 'Right', 1, 5)
+        self.doc.recompute()
+        self.assertTrue(o.isValid(), o.State)
+        self.assertEqual(o.ClosedSide, 'Outside')
+        self.assertEqual(o.OpenSide, 'Right')
+        check_dir = Path('.check')
+        check_dir.mkdir(exist_ok=True)
+        tmp = check_dir / 'modern_mixed.FCStd'
+        self.doc.saveAs(str(tmp))
+        doc2 = App.openDocument(str(tmp))
+        self.addCleanup(self._close, doc2.Name)
+        obj2 = doc2.ThinFeature
+        self.assertEqual(obj2.ClosedSide, 'Outside')
+        self.assertEqual(obj2.OpenSide, 'Right')
+
+    def test_m12_legacy_migration(self):
+        from pathlib import Path
+        fixtures = Path(__file__).resolve().parent / "fixtures"
+        cases = [("legacy_line.FCStd", "Symmetric", "OpenSide", "Right"),
+                 ("legacy_spline.FCStd", "Symmetric", "OpenSide", "Left"),
+                 ("legacy_closed.FCStd", "Inside", "ClosedSide", "Outside")]
+        for name, initial, group, new_side in cases:
+            doc = App.openDocument(str(fixtures / name))
+            self.addCleanup(self._close, doc.Name)
+            obj = doc.ThinFeature
+            for prop in ("ClosedSide", "OpenSide", "StartAnchors"):
+                self.assertTrue(hasattr(obj, prop), (name, prop))
+            doc.recompute()
+            self.assertTrue(obj.isValid(), (name, obj.State))
+            self.assertEqual(getattr(obj, group), initial, name)
+            self.assertEqual(obj.Side, initial, name)
+            if initial == "Symmetric":
+                self.assertEqual(obj.ClosedSide, "Symmetric", name)
+                self.assertEqual(obj.OpenSide, "Symmetric", name)
+            obj.Side = new_side
+            obj.Thickness = 1.5
+            obj.Height = 6
+            doc.recompute()
+            self.assertTrue(obj.isValid(), (name, obj.State))
+            self.assertEqual(getattr(obj, group), new_side, name)
+            self.assertEqual(obj.Side, new_side, name)
+            check_dir = Path(".check")
+            check_dir.mkdir(exist_ok=True)
+            tmp_path = check_dir / (Path(name).stem + ".migrated.FCStd")
+            doc.saveAs(str(tmp_path))
+            doc2 = App.openDocument(str(tmp_path))
+            self.addCleanup(self._close, doc2.Name)
+            obj2 = doc2.ThinFeature
+            self.assertEqual(len([p for p in obj2.PropertiesList if p == "StartAnchors"]), 1)
+            self.assertEqual(getattr(obj2, group), new_side, name)
+            self.assertAlmostEqual(obj2.Thickness.Value, 1.5)
+            self.assertAlmostEqual(obj2.Height.Value, 6)
+
+
+class CompoundBody(unittest.TestCase):
+    """Составные операции следуют штатной настройке Body.AllowCompound."""
+
+    def setUp(self):
+        self.doc = App.newDocument()
+        self.addCleanup(self.close, self.doc.Name)
+        self.body = self.doc.addObject('PartDesign::Body', 'Body')
+        self.body.AllowCompound = True
+
+    @staticmethod
+    def close(name):
+        if name in App.listDocuments():
+            App.closeDocument(name)
+
+    def sketch(self, curves):
+        sketch = self.body.newObject('Sketcher::SketchObject', 'Sketch')
+        sketch.addGeometry(curves)
+        self.doc.recompute()
+        return sketch
+
+    def circles(self, *xs):
+        return [Part.Circle(V(x, 10, 0), Z, 3) for x in xs]
+
+    def make(self, sketch):
+        obj = create_multi(self.body, sketch, read_profiles(sketch),
+                           'Inside', 'Symmetric', 1, 5, False)
+        self.doc.recompute()
+        return obj
+
+    def check(self, obj, count, volume):
+        self.assertTrue(obj.isValid(), obj.State)
+        self.assertTrue(obj.Shape.isValid())
+        self.assertEqual(len(obj.Shape.Solids), count)
+        self.assertAlmostEqual(obj.Shape.Volume, volume, delta=exact_tolerance(volume))
+
+    def test_native_pad_uses_body_policy(self):
+        sketch = self.sketch(self.circles(10, 40))
+        pad = self.body.newObject('PartDesign::Pad', 'Pad')
+        pad.Profile = (sketch, [''])
+        pad.Length = 5
+        self.doc.recompute()
+        self.check(pad, 2, 90 * math.pi)
+        self.body.AllowCompound = False
+        self.doc.recompute()
+        self.assertFalse(pad.isValid())
+        self.body.AllowCompound = True
+        self.doc.recompute()
+        self.check(pad, 2, 90 * math.pi)
+
+    def test_first_flange_and_policy_changes(self):
+        obj = self.make(self.sketch(self.circles(10, 40)))
+        self.check(obj, 2, 50 * math.pi)
+        self.assertEqual(len(self.body.Shape.Solids), 2)
+        self.body.AllowCompound = False
+        self.doc.recompute()
+        self.assertFalse(obj.isValid())
+        self.assertTrue(obj.Shape.isNull())
+        self.assertFalse(self.body.AllowCompound)
+        self.body.AllowCompound = True
+        self.doc.recompute()
+        self.check(obj, 2, 50 * math.pi)
+
+    def test_disconnected_additions_keep_previous_solids(self):
+        base = self.body.newObject('PartDesign::AdditiveBox', 'Base')
+        base.Length, base.Width, base.Height = 20, 20, 3
+        self.doc.recompute()
+        first = self.make(self.sketch(self.circles(40, 70)))
+        self.assertEqual(first.BaseFeature, base)
+        self.check(first, 3, 1200 + 50 * math.pi)
+        second = self.make(self.sketch(self.circles(100)))
+        self.assertEqual(second.BaseFeature, first)
+        self.check(second, 4, 1200 + 75 * math.pi)
+        self.assertEqual(len(self.body.Shape.Solids), 4)
+        for x in (40, 70, 100):
+            self.assertTrue(inside(second.Shape, x + 2.5, 10, 2))
+        self.assertTrue(inside(second.Shape, 5, 5, 2))
+
+    def test_disconnected_addition_rejected_when_disabled(self):
+        self.body.AllowCompound = False
+        base = self.body.newObject('PartDesign::AdditiveBox', 'Base')
+        base.Length, base.Width, base.Height = 20, 20, 3
+        self.doc.recompute()
+        obj = self.make(self.sketch(self.circles(40)))
+        self.assertFalse(obj.isValid())
+        self.assertTrue(obj.Shape.isNull())
+        self.assertAlmostEqual(base.Shape.Volume, 1200)
+
+    def test_compound_restore_placement_and_reversed(self):
+        import tempfile
+        obj = self.make(self.sketch(self.circles(10, 40)))
+        obj.Reversed = True
+        self.body.Placement = App.Placement(V(100, 0, 50), App.Rotation(Z, 90))
+        self.doc.recompute()
+        self.check(obj, 2, 50 * math.pi)
+        self.assertAlmostEqual(self.body.Shape.BoundBox.ZMin, 45)
+        self.assertAlmostEqual(self.body.Shape.BoundBox.ZMax, 50)
+        Path('.check').mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(dir='.check') as directory:
+            path = str(Path(directory).resolve() / 'compound.FCStd')
+            self.doc.saveAs(path)
+            self.close(self.doc.Name)
+            restored = App.openDocument(path)
+            try:
+                self.assertTrue(restored.Body.AllowCompound)
+                restored.ThinFeature.Height = 6
+                restored.recompute()
+                self.check(restored.ThinFeature, 2, 60 * math.pi)
+                self.assertEqual(len(restored.Body.Shape.Solids), 2)
+                self.assertAlmostEqual(restored.Body.Shape.BoundBox.ZMin, 44)
+                self.assertAlmostEqual(restored.Body.Shape.BoundBox.ZMax, 50)
+            finally:
+                App.closeDocument(restored.Name)
+
 
 if __name__ == '__main__':
     unittest.main(verbosity=2)

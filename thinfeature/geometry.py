@@ -64,6 +64,8 @@ class Profile:
     closed: bool
     anchor: str
     circle: object = None
+    key: str = ""
+    anchor_lost: bool = False
 
 
 def _is_spline(part):
@@ -184,6 +186,172 @@ def profile(items, anchor=""):
         j = k
     wire(parts, not tips)
     return Profile(parts, not tips, anchor)
+
+
+@dataclass
+class Component:
+    items: list
+    key: str
+
+
+def _geometry_endpoints(g):
+    if isinstance(g, Part.BSplineCurve):
+        return sp.curve_endpoints(g)
+    return g.StartPoint, g.EndPoint
+
+
+def _comp_key(keys):
+    return "|".join(sorted(str(k) for k in keys))
+
+
+def _shape_of(g):
+    if isinstance(g, Part.BSplineCurve):
+        return sp.to_shape(g)
+    return g.toShape()
+
+
+def _check_component_intersections(components):
+    for i in range(len(components)):
+        for j in range(i + 1, len(components)):
+            for ka, ga in components[i].items:
+                ea = _shape_of(ga)
+                for kb, gb in components[j].items:
+                    eb = _shape_of(gb)
+                    section = None
+                    try:
+                        section = ea.section(eb)
+                    except Exception:
+                        section = None
+                    if section is not None and section.Vertexes:
+                        raise ValueError(tr(
+                            "Контуры {} и {} пересекаются (геометрия {} и {}).",
+                            "Profiles {} and {} intersect (geometry {} and {})."
+                        ).format(i + 1, j + 1, ka, kb))
+                    try:
+                        common = ea.common(eb)
+                        if not common.isNull() and common.Length > EPS:
+                            raise ValueError(tr(
+                                "Контуры {} и {} накладываются (геометрия {} и {}).",
+                                "Profiles {} and {} overlap (geometry {} and {})."
+                            ).format(i + 1, j + 1, ka, kb))
+                    except ValueError:
+                        raise
+                    except Exception:
+                        pass
+
+
+def split_components(items):
+    if not items:
+        raise ValueError(tr("В эскизе нет рабочих линий.",
+                            "The sketch has no defining edges."))
+    standalone, graph_items = [], []
+    for key, g in items:
+        if isinstance(g, Part.Circle):
+            standalone.append(Component([(key, g)], _comp_key([key])))
+        elif isinstance(g, Part.BSplineCurve) and sp.is_closed_curve(g):
+            standalone.append(Component([(key, g)], _comp_key([key])))
+        else:
+            graph_items.append((key, g))
+    nodes, links, ends = [], [], {}
+    for key, g in graph_items:
+        start, end = _geometry_endpoints(g)
+        for i, point_value in enumerate((start, end)):
+            hits = [j for j, q in enumerate(nodes) if (point_value - q).Length <= EPS]
+            if len(hits) > 1:
+                raise ValueError(tr("Неоднозначный стык.", "Ambiguous joint."))
+            if not hits:
+                nodes.append(point_value)
+                links.append([])
+            j = hits[0] if hits else len(nodes) - 1
+            links[j].append((key, i, g))
+            ends[key, i] = j
+    adjacency = {key: set() for key, _ in graph_items}
+    for row in links:
+        keys_at_node = [x[0] for x in row]
+        for a in keys_at_node:
+            for b in keys_at_node:
+                if a != b:
+                    adjacency[a].add(b)
+    visited, components = set(), list(standalone)
+    for key in adjacency:
+        if key in visited:
+            continue
+        stack, comp_keys = [key], []
+        visited.add(key)
+        while stack:
+            k = stack.pop()
+            comp_keys.append(k)
+            for nb in adjacency[k]:
+                if nb not in visited:
+                    visited.add(nb)
+                    stack.append(nb)
+        comp_keys = sorted(set(comp_keys), key=str)
+        components.append(Component(
+            [(k, g) for k, g in graph_items if k in comp_keys],
+            _comp_key(comp_keys)))
+    components.sort(key=lambda c: c.key)
+    _check_component_intersections(components)
+    return components
+
+
+def _tip_names(items):
+    nodes, links = [], []
+    for key, g in items:
+        start, end = _geometry_endpoints(g)
+        for i, point_value in enumerate((start, end)):
+            hits = [j for j, q in enumerate(nodes) if (point_value - q).Length <= EPS]
+            if not hits:
+                nodes.append(point_value)
+                links.append([])
+            j = hits[0] if hits else len(nodes) - 1
+            links[j].append((key, i, g))
+    tips = [j for j, row in enumerate(links) if len(row) == 1]
+    return {f"{links[j][0][0]}:{links[j][0][1]}": j for j in tips}
+
+
+def _decorate(p, key, anchor_lost):
+    p.key = key
+    p.anchor_lost = bool(anchor_lost)
+    return p
+
+
+def build_profile(component, anchor=""):
+    p = profile(component.items)
+    if p.closed:
+        return _decorate(p, component.key, False)
+    if anchor and anchor in _tip_names(component.items):
+        p = profile(component.items, anchor)
+        return _decorate(p, component.key, False)
+    return _decorate(p, component.key, bool(anchor))
+
+
+def profiles(items, anchors=None):
+    anchors = anchors or {}
+    return [build_profile(comp, anchors.get(comp.key, ""))
+            for comp in split_components(items)]
+
+
+def build_walls(profiles, closed_side, open_side, t, height, reversed):
+    walls = []
+    for i, p in enumerate(profiles):
+        if p.anchor_lost:
+            raise ValueError(tr(
+                "Для контура {} потеряно начало. Задайте направление заново на панели.",
+                "The start of profile {} is lost. Reset it in the task panel."
+            ).format(i + 1))
+        side = closed_side if p.closed else open_side
+        walls.append(build(p, side, t, height, reversed))
+    return walls
+
+
+def unite(walls):
+    if not walls:
+        raise ValueError(tr("В эскизе нет рабочих линий.",
+                            "The sketch has no defining edges."))
+    union = walls[0]
+    for wall in walls[1:]:
+        union = union.fuse(wall)
+    return union.removeSplitter()
 
 
 def _part_edges(part):

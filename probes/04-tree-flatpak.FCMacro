@@ -1,0 +1,59 @@
+"""Диагностика вложения эскиза в дереве FreeCAD Flatpak."""
+import os
+import traceback
+from pathlib import Path
+
+import FreeCAD as App
+import FreeCADGui as Gui
+import Part
+from PySide import QtCore, QtWidgets
+
+from thinfeature.feature import create, read
+
+
+def run():
+    root = Path(os.environ['THIN_TEST'])
+    doc = App.newDocument()
+    try:
+        with (root / '.check/tree-probe.txt').open('w', encoding='utf-8') as out:
+            try:
+                import thinfeature.command as command
+                print('module', command.__file__, file=out)
+                Gui.activateWorkbench('PartDesignWorkbench')
+                body = doc.addObject('PartDesign::Body', 'Body')
+                sketch = body.newObject('Sketcher::SketchObject', 'Sketch')
+                sketch.addGeometry(Part.LineSegment(App.Vector(), App.Vector(40, 0, 0)))
+                doc.recompute()
+                obj = create(body, sketch, read(sketch).anchor, 'Symmetric')
+                doc.recompute()
+                print('claimed', obj.ViewObject.Proxy.claimChildren(), file=out)
+                Gui.updateGui()
+                loop = QtCore.QEventLoop()
+                QtCore.QTimer.singleShot(500, loop.quit)
+                loop.exec()
+                trees = Gui.getMainWindow().findChildren(QtWidgets.QTreeWidget)
+                print('trees', len(trees), file=out)
+
+                def dump(item, indent=''):
+                    print(indent, repr(item.text(0)), item.childCount(), file=out)
+                    for i in range(item.childCount()):
+                        dump(item.child(i), indent + '  ')
+
+                for tree in trees:
+                    print('tree', tree.objectName(), file=out)
+                    dump(tree.invisibleRootItem())
+                    tree.expandAll()
+                Gui.updateGui()
+                print('expanded', file=out)
+                for tree in trees:
+                    dump(tree.invisibleRootItem())
+                Gui.getMainWindow().grab().save(str(root / '.check/tree-probe.png'))
+            except Exception:
+                traceback.print_exc(file=out)
+    finally:
+        App.closeDocument(doc.Name)
+        if not App.listDocuments():
+            Gui.getMainWindow().close()
+
+
+QtCore.QTimer.singleShot(1000, run)

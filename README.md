@@ -2,11 +2,28 @@
 
 **English** · [Русский](README_ru.md)
 
-**Flange** adds a parametric thin wall to a FreeCAD Part Design Body from a single sketch. Draw a closed profile for a locating lip around a lid, or an open path for a rib with flat ends. Edit the sketch later and the wall follows it while keeping its thickness.
+**Flange** adds a parametric thin wall to a FreeCAD Part Design Body from a sketch. Draw one or more closed profiles for locating lips around a lid, or open paths for ribs with flat ends. Edit the sketch later and the walls follow it while keeping their thickness.
 
-The workflow is inspired by the [Thin Feature option in SOLIDWORKS Extrude](https://help.solidworks.com/2026/english/SolidWorks/sldworks/r_extrude_propertymanager.htm?format=P). Sketch a single path, then set the wall thickness and extrusion height separately. You can place the wall on one side of the path or center it on the path.
+The workflow is inspired by the [Thin Feature option in SOLIDWORKS Extrude](https://help.solidworks.com/2026/english/SolidWorks/sldworks/r_extrude_propertymanager.htm?format=P). Sketch one or more paths, then set the wall thickness and extrusion height separately. Closed and open paths have independent offset groups; each group can be placed on one side of the path or centered on it.
 
 The command appears in Part Design as **Flange** in English and **Буртик** in Russian. Other interface languages use English. Existing feature labels are preserved.
+
+## Install on Linux (Flatpak)
+
+Install the extension through FreeCAD's Addon Manager. The repository's `package.xml` contains its metadata. The PowerShell scripts are for Windows.
+
+To develop against the working copy, run from the repository root:
+
+```bash
+./Launch.sh
+```
+
+This starts the working copy using `flatpak run org.freecad.FreeCAD` and a separate profile in `.check/flatpak`. It preserves your installed extension and user profile. Access to the project folder is granted for this invocation. To find FreeCAD's user module folder, run in its Python console:
+
+```python
+import os, FreeCAD as App
+print(os.path.join(App.getUserAppDataDir(), "Mod"))
+```
 
 ## Install on Windows
 
@@ -43,26 +60,30 @@ Double-click the feature to reopen its task panel or edit its properties in the 
 
 ## Choose the wall position
 
-| Profile | Offset | Wall placement |
+| Profile group | Offset | Wall placement |
 | --- | --- | --- |
 | Closed | Inside / Outside | The sketch defines the outer / inner boundary |
 | Open | Left / Right | The wall lies on the selected side of the orange direction arrow |
-| Either | Symmetric | Half the total thickness on each side |
+| Either group | Symmetric | Half the total thickness on each side |
 
-**Reverse extrusion direction** flips the height direction independently of the offset. For an open path the initial start point has the smaller local X, then Y. Left follows the local +Z axis crossed with the path tangent. The feature remembers the start using `StartAnchor`. If you replace the starting edge, use **Reset start point** and check the arrow.
+**Reverse extrusion direction** flips the height direction independently of the offset. Closed and open paths have independent offset fields: `ClosedSide` and `OpenSide`. The panel shows only the fields for the groups present in the sketch, plus the number of open and closed contours.
+
+For each open path the initial start point has the smaller local X, then Y. Left follows the local +Z axis crossed with the path tangent. The feature remembers every start in the versioned `StartAnchors` JSON property, keyed by stable sketch geometry ids. If you replace a starting edge, select that chain in the contour list and use **Reset start point**; other chains keep their direction.
 
 ## How the preview and Body work
 
-Blue shows new material. Gray shows a hidden base feature. Overlapping regions already belong to the Body, so the blue preview can appear in several pieces. Hiding an earlier feature leaves its geometry in later operations. Use separate Bodies for independent walls.
+Blue shows new material. Gray shows a hidden base feature. Overlapping regions already belong to the Body, so the blue preview can appear in several pieces. Hiding an earlier feature leaves its geometry in later operations.
 
-The first flange in an empty Body creates a solid. Later features must add volume and leave one valid solid. The add-on uses `PartDesign::FeaturePython`, `BaseFeature` and the persistent proxy `thinfeature.feature.ThinFeature`. The editable properties are `Profile`, `Thickness`, `Height`, `Side` and `Reversed`.
+The Body's native `AllowCompound` property controls the number of solids. When enabled, separate supports can be created in an empty Body or added to an existing part. When disabled, every feature must produce one connected solid: join the supports or place them on a common base. The add-on preserves all parts of a compound result and does not change this setting automatically. Every later feature must add volume; a wall fully embedded in the base is rejected in either mode.
+
+The add-on uses `PartDesign::FeaturePython`, `BaseFeature` and the persistent proxy `thinfeature.feature.ThinFeature`. The editable properties are `Profile`, `Thickness`, `Height`, `ClosedSide`, `OpenSide` and `Reversed`. The legacy `Side` and `StartAnchor` properties are kept for compatibility; `StartAnchors` stores the per-chain directions.
 
 ## Supported geometry and limits
 
-- One continuous open or closed path of line segments, circular arcs and B-splines, or a single circle. Endpoint tolerance is 0.0000001 mm.
+- One or more connected open or closed profiles made of line segments, circular arcs and B-splines, or single circles. Each profile is a separate wall. Endpoint tolerance is 0.0000001 mm.
 - Defining edges from **External projection** (`G, X`) can be combined with native sketch geometry. Project individual edges. Construction geometry is ignored.
 - Spline offsets are approximate. Tight bends, complex concave joints and offsets that collapse or cross may require a smaller thickness or a simpler profile.
-- Gaps, branches, multiple independent profiles and self-intersections are rejected. Variable thickness, grooves and two-sided extrusion are outside the current scope.
+- Gaps, branches, self-intersections and intersections between different source curves are rejected. Nested closed profiles stay independent walls. Variable thickness, grooves, per-profile parameters and two-sided extrusion are outside the current scope.
 
 ### Why a spline may work on only one side
 
@@ -88,7 +109,16 @@ print(Gui.listCommands().count("ThinFeature_Create"))
 Gui.runCommand("ThinFeature_Create")
 ```
 
-Run tests from the repository root in PowerShell.
+On Linux with FreeCAD installed as a Flatpak, run from the repository root:
+
+```bash
+./tests/Test.sh
+./tests/Test.sh --gui
+```
+
+The first command runs the core suite using Python inside the Flatpak with modules from `/app/freecad/lib`. The second also starts two separate FreeCAD processes with an isolated profile for GUI and FCStd restore checks. These commands test the working copy. Logs, documents and screenshots go to `.check`. GUI checks require a graphical session.
+
+On Windows, run tests from the repository root in PowerShell.
 
 ```powershell
 .\tests\Test.ps1

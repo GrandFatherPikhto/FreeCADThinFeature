@@ -4,7 +4,9 @@ from PySide import QtWidgets as W
 from pivy import coin
 
 from .i18n import feature_name, tr
-from .feature import assign, compute, create, read
+from .feature import (apply, compute_multi, create_multi, decode_anchors,
+                      encode_anchors, read_profiles, sketch_components)
+from . import geometry as geo
 
 
 def surface(shape, color, transparency):
@@ -29,26 +31,32 @@ def surface(shape, color, transparency):
     return group
 
 
-def preview(shape, p, sketch, hidden_base=None):
+def _arrow_nodes(sketch, part):
+    s = part
+    t = s.tangent(s.a)
+    n = App.Vector(-t.y, t.x, 0)
+    length = min(5, (s.b - s.a).Length / 2)
+    tip = s.a + t * length
+    points = [s.a, tip, tip - t * length * .3 + n * length * .2,
+              tip, tip - t * length * .3 - n * length * .2]
+    arrow = coin.SoCoordinate3()
+    arrow.point.setValues(0, 5, [tuple(sketch.Placement.multVec(q)) for q in points])
+    color = coin.SoBaseColor()
+    color.rgb.setValue(1, .45, 0)
+    draw = coin.SoDrawStyle()
+    draw.lineWidth.setValue(4)
+    return [coin.SoMaterial(), color, draw, arrow, coin.SoLineSet()]
+
+
+def preview(shape, profiles, sketch, hidden_base=None):
     group = coin.SoSeparator()
     if hidden_base is not None:
         group.addChild(surface(hidden_base, (0.58, 0.62, 0.68), 0.30))
     group.addChild(surface(shape, (0.1, 0.8, 1), 0.45))
-    if not p.closed:
-        s = p.parts[0]
-        t = s.tangent(s.a)
-        n = App.Vector(-t.y, t.x, 0)
-        length = min(5, (s.b-s.a).Length/2)
-        tip = s.a+t*length
-        points = [s.a, tip, tip-t*length*.3+n*length*.2, tip, tip-t*length*.3-n*length*.2]
-        arrow = coin.SoCoordinate3()
-        arrow.point.setValues(0, 5, [tuple(sketch.Placement.multVec(q)) for q in points])
-        color = coin.SoBaseColor()
-        color.rgb.setValue(1, .45, 0)
-        draw = coin.SoDrawStyle()
-        draw.lineWidth.setValue(4)
-        for node in (coin.SoMaterial(), color, draw, arrow, coin.SoLineSet()):
-            group.addChild(node)
+    for p in profiles:
+        if not p.closed:
+            for node in _arrow_nodes(sketch, p.parts[0]):
+                group.addChild(node)
     return group
 
 
@@ -71,19 +79,45 @@ class Panel:
         self.clip = None
         self.node = None
         self.params = None
-        self.anchor = obj.StartAnchor if obj else ""
-        p = read(sketch)
+        self.anchor_store = obj.StartAnchors if obj else ""
+        self.unsupported = False
+        try:
+            decode_anchors(self.anchor_store)
+        except ValueError:
+            self.unsupported = True
+        self.forced = {}
+        self.components = sketch_components(sketch)
+        self.profiles = self._read_profiles()
         self.form = W.QWidget()
         self.form.setWindowTitle(feature_name())
         layout = W.QFormLayout(self.form)
         layout.addRow(tr("Эскиз", "Sketch"), W.QLabel(sketch.Label))
-        self.side = W.QComboBox()
-        modes = [('Внутрь','Inside'),('Наружу','Outside')] if p.closed else [
-            ('Слева','Left'), ('Справа','Right')]
-        for title, code in modes + [('Симметрично','Symmetric')]:
-            self.side.addItem(tr(title, code), code)
-        self.side.setCurrentIndex(self.side.findData(obj.Side if obj else modes[0][1] if p.closed else 'Symmetric'))
-        layout.addRow(tr("Смещение", "Offset"), self.side)
+        closed_count = sum(1 for p in self.profiles if p.closed)
+        open_count = len(self.profiles) - closed_count
+        layout.addRow(tr("Контуры", "Profiles"),
+                      W.QLabel(tr("Всего {}, открытых {}, замкнутых {}",
+                                  "Total {}, open {}, closed {}").format(
+                          len(self.profiles), open_count, closed_count)))
+        self.closed_side = None
+        self.open_side = None
+        if closed_count:
+            self.closed_side = W.QComboBox()
+            for title, code in [('Внутрь', 'Inside'), ('Наружу', 'Outside'),
+                                ('Симметрично', 'Symmetric')]:
+                self.closed_side.addItem(tr(title, code), code)
+            initial = getattr(obj, 'ClosedSide', 'Inside') if obj else 'Inside'
+            self.closed_side.setCurrentIndex(self.closed_side.findData(initial))
+            layout.addRow(tr("Смещение замкнутых", "Closed offset"), self.closed_side)
+        if open_count:
+            self.open_side = W.QComboBox()
+            for title, code in [('Слева', 'Left'), ('Справа', 'Right'),
+                                ('Симметрично', 'Symmetric')]:
+                self.open_side.addItem(tr(title, code), code)
+            initial = getattr(obj, 'OpenSide', 'Symmetric') if obj else 'Symmetric'
+            self.open_side.setCurrentIndex(self.open_side.findData(initial))
+            layout.addRow(tr("Смещение открытых", "Open offset"), self.open_side)
+        # Для одноконтурного сценария сохраняем прежний атрибут panel.side.
+        self.side = self.closed_side if self.closed_side else self.open_side
         self.thickness = W.QLineEdit(f"{obj.Thickness.Value} mm" if obj else '2 mm')
         self.height = W.QLineEdit(f"{obj.Height.Value} mm" if obj else '5 mm')
         layout.addRow(tr("Толщина", "Thickness"), self.thickness)
@@ -91,20 +125,64 @@ class Panel:
         self.reverse = W.QCheckBox(tr("Обратить направление выдавливания", "Reverse extrusion direction"))
         self.reverse.setChecked(bool(obj and obj.Reversed))
         layout.addRow(self.reverse)
-        if not p.closed:
-            reset = W.QPushButton(tr("Задать начало заново", "Reset start point"))
+        self.contour_list = None
+        if len(self.profiles) > 1:
+            self.contour_list = W.QListWidget()
+            for i, p in enumerate(self.profiles):
+                self.contour_list.addItem(self._label(i, p))
+            self.contour_list.setCurrentRow(0)
+            layout.addRow(tr("Контуры", "Profiles"), self.contour_list)
+        if open_count:
+            reset = W.QPushButton(tr("Задать начало заново для выбранной цепочки",
+                                     "Reset start point for the selected chain"))
             reset.clicked.connect(self.reset)
             layout.addRow(reset)
         self.message = W.QLabel()
         self.message.setWordWrap(True)
         layout.addRow(self.message)
-        self.side.currentIndexChanged.connect(self.update)
+        for combo in (self.closed_side, self.open_side):
+            if combo is not None:
+                combo.currentIndexChanged.connect(self.update)
         self.reverse.toggled.connect(self.update)
         for field in (self.thickness, self.height):
             field.textChanged.connect(self.update)
 
+    def _label(self, i, p):
+        kind = tr("замкнутый", "closed") if p.closed else tr("открытый", "open")
+        if not p.closed and p.anchor_lost:
+            kind += tr(" — начало потеряно", " — start lost")
+        return tr("Контур {}", "Profile {}").format(i + 1) + " — " + kind
+
+    def _read_profiles(self):
+        return read_profiles(self.sketch, self.anchor_store, self.forced)
+
+    def _refresh_list(self):
+        if self.contour_list is None:
+            return
+        current = self.contour_list.currentRow()
+        self.contour_list.clear()
+        for i, p in enumerate(self.profiles):
+            self.contour_list.addItem(self._label(i, p))
+        if current >= 0:
+            self.contour_list.setCurrentRow(min(current, len(self.profiles) - 1))
+
     def reset(self):
-        self.anchor = ""
+        if self.contour_list is not None:
+            row = self.contour_list.currentRow()
+            if row < 0:
+                return
+            index = row
+        else:
+            index = 0
+        if index >= len(self.profiles):
+            return
+        p = self.profiles[index]
+        if p.closed:
+            return
+        comp = next((c for c in self.components if c.key == p.key), None)
+        if comp is None:
+            return
+        self.forced[p.key] = geo.build_profile(comp, "").anchor
         self.update()
 
     def clear(self):
@@ -139,15 +217,25 @@ class Panel:
         self.clear()
         self.params = None
         try:
-            params = (self.side.currentData(), length(self.thickness),
-                      length(self.height), self.reverse.isChecked())
-            result, wall, p = compute(self.body, self.sketch, self.base, self.anchor, *params)
+            self.profiles = self._read_profiles()
+            self._refresh_list()
+            closed_side = self.closed_side.currentData() if self.closed_side else 'Inside'
+            open_side = self.open_side.currentData() if self.open_side else 'Symmetric'
+            thickness = length(self.thickness)
+            height = length(self.height)
+            reverse = self.reverse.isChecked()
+            result, preview_shape, profiles = compute_multi(
+                self.body, self.sketch, self.base,
+                self.anchor_store,
+                closed_side, open_side, thickness, height, reverse,
+                self.forced)
+            self.profiles = profiles
             hidden = self.base.Shape if self.base and not self.base.Visibility else None
-            node = preview(wall, p, self.sketch, hidden)
+            node = preview(preview_shape, profiles, self.sketch, hidden)
             self.include_depth(result)
             self.scene.addChild(node)
             self.node = node
-            self.params = (p.anchor, *params)
+            self.params = (closed_side, open_side, thickness, height, reverse)
             message = tr("Голубым показан добавляемый материал.", "Blue shows the material to add.")
             if hidden is not None:
                 message += tr(
@@ -173,11 +261,14 @@ class Panel:
         doc = self.body.Document
         doc.openTransaction(feature_name())
         try:
+            closed_side, open_side, thickness, height, reverse = self.params
             obj = self.obj
             if obj:
-                assign(obj, *self.params)
+                apply(obj, self.profiles, closed_side, open_side,
+                      thickness, height, reverse)
             else:
-                obj = create(self.body, self.sketch, *self.params)
+                obj = create_multi(self.body, self.sketch, self.profiles,
+                                   closed_side, open_side, thickness, height, reverse)
                 self.sketch.Visibility = False
                 if self.base:
                     self.base.Visibility = False
@@ -206,6 +297,3 @@ class Panel:
 
     def isAllowedAlterSelection(self):
         return False
-
-
-

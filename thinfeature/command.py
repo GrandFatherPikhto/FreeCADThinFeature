@@ -4,7 +4,7 @@ import FreeCADGui as Gui
 import FreeCAD as App
 from PySide import QtCore, QtWidgets, QtGui
 from .i18n import feature_name, tr
-from .feature import read
+from .feature import read_profiles
 
 NAME = "ThinFeature_Create"
 ICON = str(Path(__file__).resolve().parents[1] / "Resources/icons/ThinFeature.svg")
@@ -47,13 +47,25 @@ class Command:
                                       "Another Body is active. Double-click {} in the tree.").format(owner.Label) + "\n")
             return
         try:
-            read(sketch)
+            read_profiles(sketch)
             show(owner, sketch)
         except ValueError as exc:
             App.Console.PrintError(str(exc)+"\n")
 
 
 class ViewProvider:
+    def attach(self, view):
+        self.Object = view.Object
+
+    def claimChildren(self):
+        return [self.Object.Profile] if self.Object.Profile else []
+
+    def dumps(self):
+        return None
+
+    def loads(self, state):
+        return None
+
     def getIcon(self):
         return ICON
 

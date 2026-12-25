@@ -1,0 +1,111 @@
+"""Проверка смешанной панели и сброса одного направления после разделения цепочки."""
+import os
+import json
+import traceback
+from pathlib import Path
+
+import FreeCAD as App
+import FreeCADGui as Gui
+import Part
+import Sketcher
+from PySide import QtCore
+
+from thinfeature.feature import create_multi, read_profiles
+from thinfeature.task_panel import Panel
+
+root = Path(os.environ['THIN_TEST'])
+
+
+def segment(x0, y0, x1, y1):
+    return Part.LineSegment(App.Vector(x0, y0, 0), App.Vector(x1, y1, 0))
+
+
+def setup():
+    doc = App.newDocument()
+    body = doc.addObject('PartDesign::Body', 'Body')
+    base = body.newObject('PartDesign::AdditiveBox', 'Base')
+    base.Length, base.Width, base.Height = 100, 80, 3
+    sketch = body.newObject('Sketcher::SketchObject', 'Sketch')
+    sketch.Placement.Base = App.Vector(0, 0, 3)
+    doc.recompute()
+    Gui.activeDocument().activeView().setActiveObject('pdbody', body)
+    return doc, body, sketch
+
+
+def run():
+    results = []
+    docs = []
+    try:
+        Gui.activateWorkbench('PartDesignWorkbench')
+        doc, body, sketch = setup()
+        docs.append(doc.Name)
+        sketch.addGeometry([
+            segment(10, 10, 20, 10), segment(20, 10, 20, 18),
+            segment(20, 18, 10, 18), segment(10, 18, 10, 10),
+            segment(40, 40, 60, 40),
+        ])
+        doc.recompute()
+        panel = Panel(body, sketch)
+        Gui.Control.showDialog(panel)
+        panel.thickness.setText('1 mm')
+        panel.open_side.setCurrentIndex(panel.open_side.findData('Left'))
+        panel.update()
+        initial = panel.params is not None
+        panel.closed_side.setCurrentIndex(panel.closed_side.findData('Outside'))
+        panel.open_side.setCurrentIndex(panel.open_side.findData('Right'))
+        Gui.updateGui()
+        Gui.getMainWindow().grab().save(str(root / '.check/multi-ui.png'))
+        accepted = panel.accept()
+        results.append({
+            'case': 'mixed_panel',
+            'initial_preview_valid': initial,
+            'accepted': accepted,
+            'profile_count': len(read_profiles(sketch, body.Tip.StartAnchors)),
+            'closed_side': str(body.Tip.ClosedSide),
+            'open_side': str(body.Tip.OpenSide),
+            'volume': body.Tip.Shape.Volume,
+        })
+
+        doc, body, sketch = setup()
+        docs.append(doc.Name)
+        sketch.addGeometry([
+            segment(10, 10, 20, 10), segment(20, 10, 30, 10),
+            segment(10, 50, 30, 50),
+        ])
+        doc.recompute()
+        obj = create_multi(body, sketch, read_profiles(sketch), 'Inside', 'Left', 1, 5)
+        doc.recompute()
+        sketch.addConstraint(Sketcher.Constraint('DistanceY', 1, 1, 20.0))
+        doc.recompute()
+        panel = Panel(body, sketch, obj)
+        Gui.Control.showDialog(panel)
+        panel.update()
+        lost_before = [p.key for p in panel.profiles if p.anchor_lost]
+        selected = next(i for i, p in enumerate(panel.profiles) if p.anchor_lost)
+        selected_key = panel.profiles[selected].key
+        panel.contour_list.setCurrentRow(selected)
+        panel.reset()
+        lost_after = [p.key for p in panel.profiles if p.anchor_lost]
+        results.append({
+            'case': 'reset_one_split_chain',
+            'selected_key': selected_key,
+            'lost_before': lost_before,
+            'lost_after': lost_after,
+            'expected_remaining_lost': len(lost_before) - 1,
+            'preview_enabled_after_reset': panel.params is not None,
+        })
+        panel.reject()
+    except Exception:
+        results.append({'exception': traceback.format_exc()})
+    finally:
+        if Gui.Control.activeDialog():
+            Gui.Control.closeDialog()
+        for name in reversed(docs):
+            App.closeDocument(name)
+        output = root / '.check/multi-review-gui.json'
+        output.write_text(json.dumps(results, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
+        if not App.listDocuments():
+            Gui.getMainWindow().close()
+
+
+QtCore.QTimer.singleShot(1000, run)

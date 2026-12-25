@@ -1,0 +1,66 @@
+"""Пересчёт копии FrontPanel2 с сохранением и проверкой GUI-данных."""
+import json
+import os
+import traceback
+from pathlib import Path
+
+import FreeCAD as App
+import FreeCADGui as Gui
+from PySide import QtCore
+
+
+def run():
+    folder = Path(os.environ['THIN_TEST']) / '.check/frontpanel-diagnosis'
+    report = {'version': App.Version()}
+    doc = None
+    try:
+        Gui.activateWorkbench('PartDesignWorkbench')
+        doc = App.openDocument(str(folder / 'FrontPanel2.FCStd'))
+        features = [obj for obj in doc.Objects if obj.TypeId == 'PartDesign::FeaturePython']
+        for obj in features:
+            obj.touch()
+        doc.recompute()
+        assert doc.Body.AllowCompound
+        assert all(obj.isValid() and obj.Shape.isValid() for obj in features)
+        assert all(obj.ViewObject.Proxy.claimChildren() == [obj.Profile] for obj in features)
+        report['features'] = [{'name': obj.Name, 'solids': len(obj.Shape.Solids),
+                               'volume': obj.Shape.Volume} for obj in features]
+        report['body_solids'] = len(doc.Body.Shape.Solids)
+        report['body_volume'] = doc.Body.Shape.Volume
+        for obj in doc.Objects:
+            if obj.isDerivedFrom('Sketcher::SketchObject') or obj in features:
+                obj.Visibility = False
+        doc.Body.Visibility = True
+        doc.Body.Tip.Visibility = True
+        Gui.activeDocument().activeView().viewAxonometric()
+        Gui.activeDocument().activeView().fitAll()
+        Gui.updateGui()
+        repaired = folder / 'FrontPanel2-recomputed.FCStd'
+        doc.saveAs(str(repaired))
+        Gui.getMainWindow().grab().save(str(folder / 'recomputed.png'))
+        App.closeDocument(doc.Name)
+        doc = None
+        doc = App.openDocument(str(repaired))
+        for obj in doc.Objects:
+            if obj.TypeId == 'PartDesign::FeaturePython':
+                obj.touch()
+        doc.recompute()
+        assert doc.Body.Tip.isValid() and doc.Body.Shape.isValid()
+        assert len(doc.Body.Shape.Solids) == report['body_solids']
+        assert abs(doc.Body.Shape.Volume - report['body_volume']) < 1e-6
+        assert all(obj.ViewObject.Proxy.claimChildren() == [obj.Profile]
+                   for obj in doc.Objects if obj.TypeId == 'PartDesign::FeaturePython')
+        report['restored'] = True
+        report['copy'] = str(repaired)
+    except Exception:
+        report['exception'] = traceback.format_exc()
+    finally:
+        if doc is not None:
+            App.closeDocument(doc.Name)
+        (folder / 'gui-report.json').write_text(
+            json.dumps(report, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
+        if not App.listDocuments():
+            Gui.getMainWindow().close()
+
+
+QtCore.QTimer.singleShot(1000, run)
